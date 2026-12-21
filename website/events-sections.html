@@ -375,8 +375,13 @@
     for (var i = 0; i < keywords.length; i++) {
       var kw = keywords[i].trim();
       if (t.indexOf(kw) !== -1) {
-        // Raid Hour card: exclude if title also contains "raid day"
-        if (kw === 'raid hour' && t.indexOf('raid day') !== -1) continue;
+        // Raid Hour card: exclude if title also contains "raid day".
+        // Nested ifs, not a double-ampersand: the WordPress Custom HTML
+        // sanitizer rewrites a raw one into character entities, which is
+        // a syntax error that kills this whole script block.
+        if (kw === 'raid hour') {
+          if (t.indexOf('raid day') !== -1) continue;
+        }
         return true;
       }
     }
@@ -384,13 +389,17 @@
   }
 
   var now = new Date().toISOString();
-  var url = 'https://www.googleapis.com/calendar/v3/calendars/'
-    + encodeURIComponent(CALENDAR_ID)
-    + '/events?key=' + API_KEY
-    + '&timeMin=' + encodeURIComponent(now)
-    + '&maxResults=30'
-    + '&singleEvents=true'
-    + '&orderBy=startTime';
+  // Built with URL + searchParams, never by concatenating query strings:
+  // a raw ampersand in this file gets entity-encoded by the WordPress
+  // Custom HTML sanitizer, which silently corrupts the request.
+  var apiUrl = new URL('https://www.googleapis.com/calendar/v3/calendars/'
+    + encodeURIComponent(CALENDAR_ID) + '/events');
+  apiUrl.searchParams.set('key', API_KEY);
+  apiUrl.searchParams.set('timeMin', now);
+  apiUrl.searchParams.set('maxResults', '30');
+  apiUrl.searchParams.set('singleEvents', 'true');
+  apiUrl.searchParams.set('orderBy', 'startTime');
+  var url = apiUrl.toString();
 
   console.log('[GGPoGo] Calendar fetch starting...');
   console.log('[GGPoGo] Calendar ID:', CALENDAR_ID);
@@ -483,9 +492,11 @@
         // Show "Next" preview line
         var nextEl = document.getElementById(card.nextId);
         var textEl = document.getElementById(card.textId);
-        if (nextEl && textEl) {
-          textEl.textContent = (match.summary || '') + ' — ' + formatDate(matchStart, hasTime);
-          nextEl.style.display = 'block';
+        if (nextEl) {
+          if (textEl) {
+            textEl.textContent = (match.summary || '') + ' — ' + formatDate(matchStart, hasTime);
+            nextEl.style.display = 'block';
+          }
         }
       });
     })
