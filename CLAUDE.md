@@ -44,8 +44,7 @@ As of 2026-09, root files are organized into per-project folders instead of sitt
 | `event-tools/firebase-database-rules.json` | Firebase RTDB rules |
 | `event-tools/roles-import.json` | One-off Firebase roles import payload |
 | `website/events-sections.html` | Events page Custom HTML block |
-| `website/ggpogo-map-page.html` | Map page Custom HTML block |
-| `website/ggpogo-map-page-engineering-breakdown.md` | Map page engineering breakdown |
+| `website/ggpogo-map-page-engineering-breakdown.md` | Map page engineering breakdown — **historical only**, describes the retired June 2026 Google My Maps version |
 | `website/ggpogo-website-handoff.md` | Website state + open items |
 | `website/ggpogo-brand-guide.html` | Brand/style reference doc |
 | `workers/campfire-cors-proxy-worker.js` | Campfire Tools CORS proxy + scheduled stats refresh (Cloudflare Worker) |
@@ -53,6 +52,15 @@ As of 2026-09, root files are organized into per-project folders instead of sitt
 | `commit.bat` | Version tagging + push automation (root — run from repo root) |
 
 **`ggpogo-site-styles.css` and `ggpogo-site-styles-CHANGELOG.md` are no longer in this repo.** The site-wide stylesheet migrated to the separate `ggpogo-website` repo (`deliverables/ggpogo-site-styles.css`, `docs/CHANGELOG.md`) as part of the 3a redesign — see that repo's handoff doc. Don't recreate these files here.
+
+**`ggpogo-map-page.html` is no longer in this repo.** The `/map` page (WP 319) migrated to the `ggpogo-website` repo, where it is **generated, not hand-edited**:
+
+- `tools/park-map/template.html` — the source of truth. Edit here.
+- `tools/park-map/build.py` — embeds `data/park-pois.json` and `data/next-event.json`, writes `deliverables/park-map-block.html`.
+- `deliverables/map-page-block.html` — the full page block that gets pasted into WP 319.
+- `.github/workflows/poi-refresh.yml` and `event-refresh.yml` keep the data current on a schedule.
+
+The copy that used to live here was the retired v1.3 Astra-era build (Google My Maps embed, `gg-page-header`/`gg-map-card` classes the 2.x stylesheet no longer defines). Pasting it into WP 319 would wipe the interactive map. Don't recreate it here, and **never hand-edit the generated block** — fix the template and rebuild, or the next refresh silently reverts you.
 
 **`archive/` subdirectories** — every prior versioned build. Read-only in practice; never edit archived files, never resurrect one at root.
 
