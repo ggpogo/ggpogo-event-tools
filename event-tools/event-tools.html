@@ -1,20 +1,21 @@
 <!--
-  v2.23.0 - Clearer wins, other live tools, smaller Google button
-  Attendee and host polish from the weekend's meetups.
-  - Gacha win screen: the prize is now the biggest thing on it, in a
-    card coloured by prize type (orange physical, purple code) with the
-    code inside the card. The host box names the prize too, so a host
-    glancing at a phone knows what to hand over.
-  - Also running, attendees: the cross-links moved from the bottom of
-    the Giveaway and Gacha screens, below the fold, to a strip under
-    "All events" that says where the person stands in the other tool.
-  - Also live, hosts: every host tool screen shows a pill for each other
-    live tool with a live count. One tap goes straight to it.
-  - Google sign-in: a small outlined pill instead of a full-width button
-    on the welcome card and the claim screens. Passport check-in keeps
-    its full-size button, since signing in is required there.
-  No Firebase rules change in this release.
-  Full history: ggpogo-event-tools-CHANGELOG.md
+  v2.24.0 - Calendar Sync: pause the sync button
+  The Calendar Sync panel's "Sync now" button is disabled, and the card
+  now explains why instead of looking ready to run.
+  - Running a sync today would ADD DUPLICATE calendar events rather than
+    update anything. The sync only recognises entries it created itself,
+    and every event now on the GGPoGo Events calendar was added by the
+    other pipeline, so a run would see an empty calendar and insert a
+    second copy of all of them. Checked against the live calendar on
+    2026-12-21: 13 upcoming events, none of them the sync's.
+  - The rest of the panel is untouched. Keywords, cross-check sources,
+    default location and run history all still work, and the settings
+    apply whenever the sync is turned back on.
+  - One flag controls it: CALENDAR_SYNC_PARKED, next to the worker URL.
+    Set it to false once the worker can adopt existing events instead of
+    duplicating them. Background in workers/CALENDAR-SYNC-STATUS.md.
+
+  Full history: event-tools/ggpogo-event-tools-CHANGELOG.md
 -->
 <div id="ggpogo-event-tools-root" style="min-height: 100vh; width: 100%;"></div>
 
@@ -9700,6 +9701,18 @@
   // this file — a value only a host would use, shipped in the static
   // page rather than kept server-side, since there is no server side
   // here to keep it on.
+  // The Worker is parked. Running it today would CREATE DUPLICATE events
+  // rather than update anything: listManagedEvents() only finds events the
+  // Worker itself created (extendedProperties.private.managedBy), and every
+  // event now on the calendar was made by the scheduled-task pipeline, which
+  // sets no such property. So a run would find an empty calendar, match no
+  // syncKey, and insert a fresh copy of every in-scope Leek Duck event
+  // alongside the one already there. Verified 2026-12-21 across the full
+  // 120-day window: 13 events, none of them the Worker's.
+  // Flip this to false only once the Worker can adopt existing events.
+  // See workers/CALENDAR-SYNC-STATUS.md in the repo.
+  const CALENDAR_SYNC_PARKED = true;
+
   const CALENDAR_SYNC_WORKER_URL = "https://ggpogo-calendar-sync.nianiiki14.workers.dev/";
   const CALENDAR_SYNC_KEY = "89a274da3e31d24bad793813c1bd8fa1e14f4f4851040a14";
 
@@ -9832,20 +9845,37 @@
           </div>
         </div>
 
-        <Paper c={c} accent={c.blue} style={{ marginBottom: 14 }}>
-          <div style={{ fontWeight: 700, fontSize: 15, color: c.ink, marginBottom: 4 }}>Sync now</div>
-          <div style={{ fontSize: 11, color: c.inkMute, lineHeight: 1.5, marginBottom: 12 }}>
-            Pulls current events from Leek Duck (plus Dittobase/GO Hub cross-checks, if enabled below) and creates or updates matching entries on the GGPoGo Events calendar. Never deletes — anything missing from the sources shows up as a flag below for you to review.
-          </div>
-          <StickerBtn fill={c.blue} shadow={c.blueDeep} onClick={runSyncNow} disabled={syncing} style={{ width: "100%", display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
-            {syncing ? "Syncing…" : (<><Icon name="refresh" size={15} /> Sync now</>)}
-          </StickerBtn>
-          {syncError ? (
-            <div style={{ fontSize: 11, color: c.strawDeep, fontWeight: 700, marginTop: 10, display: "flex", alignItems: "flex-start", gap: 4 }}>
-              <Icon name="warning" size={12} style={{ marginTop: 1, flexShrink: 0 }} /> {syncError}
+        {CALENDAR_SYNC_PARKED ? (
+          <Paper c={c} accent={c.sun} style={{ marginBottom: 14 }}>
+            <div style={{ fontWeight: 700, fontSize: 15, color: c.ink, marginBottom: 4, display: "flex", alignItems: "center", gap: 6 }}>
+              <Icon name="warning" size={14} /> Sync is paused
             </div>
-          ) : null}
-        </Paper>
+            <div style={{ fontSize: 11, color: c.inkMute, lineHeight: 1.5, marginBottom: 10 }}>
+              Running a sync right now would <b>add duplicate events</b>, not update the calendar. The sync only recognises entries it created itself, and every event currently on the calendar was added another way — so it would see an empty calendar and make a second copy of everything.
+            </div>
+            <div style={{ fontSize: 11, color: c.inkMute, lineHeight: 1.5, marginBottom: 12 }}>
+              Nothing is broken, and the calendar is being kept up to date without this. The settings below still apply whenever the sync is switched back on.
+            </div>
+            <StickerBtn fill={c.paperEdge} shadow={c.paperEdge} disabled={true} style={{ width: "100%", display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8, opacity: 0.65, cursor: "not-allowed" }}>
+              <Icon name="refresh" size={15} /> Sync now
+            </StickerBtn>
+          </Paper>
+        ) : (
+          <Paper c={c} accent={c.blue} style={{ marginBottom: 14 }}>
+            <div style={{ fontWeight: 700, fontSize: 15, color: c.ink, marginBottom: 4 }}>Sync now</div>
+            <div style={{ fontSize: 11, color: c.inkMute, lineHeight: 1.5, marginBottom: 12 }}>
+              Pulls current events from Leek Duck (plus Dittobase/GO Hub cross-checks, if enabled below) and creates or updates matching entries on the GGPoGo Events calendar. Never deletes — anything missing from the sources shows up as a flag below for you to review.
+            </div>
+            <StickerBtn fill={c.blue} shadow={c.blueDeep} onClick={runSyncNow} disabled={syncing} style={{ width: "100%", display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
+              {syncing ? "Syncing…" : (<><Icon name="refresh" size={15} /> Sync now</>)}
+            </StickerBtn>
+            {syncError ? (
+              <div style={{ fontSize: 11, color: c.strawDeep, fontWeight: 700, marginTop: 10, display: "flex", alignItems: "flex-start", gap: 4 }}>
+                <Icon name="warning" size={12} style={{ marginTop: 1, flexShrink: 0 }} /> {syncError}
+              </div>
+            ) : null}
+          </Paper>
+        )}
 
         <Paper c={c} accent={hasWarnings ? c.sun : c.grassMid} style={{ marginBottom: 14 }}>
           <div style={{ fontWeight: 700, fontSize: 15, color: c.ink, marginBottom: 4 }}>Last run</div>
@@ -10103,7 +10133,7 @@
   // Bump this with every release so the live page always shows what's
   // actually deployed — no more guessing whether a paste went through,
   // or which version is live when reporting a field issue.
-  const APP_VERSION = "v2.23.0";
+  const APP_VERSION = "v2.24.0";
 
   function VersionFooter() {
     return (
