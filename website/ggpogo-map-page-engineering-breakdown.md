@@ -1,4 +1,11 @@
 # GGPoGo.com — Map Page Engineering Breakdown
+
+> **Historical record — superseded.** This describes the June 2026 `/map` page,
+> which embedded Google My Maps and used Astra-era classes. That page was replaced
+> in v2.0.0 by the interactive GGPoGo Park Map, which lives in the `ggpogo-website`
+> repo (`tools/park-map/template.html` → `deliverables/map-page-block.html`) and is
+> generated, not hand-written. Nothing below reflects what is live today.
+
 **Session date:** June 30, 2026
 **Scope:** New `/map` page (Google My Maps embed) + supporting stylesheet changes
 **Companion docs:** `ggpogo-website-handoff.md` (general site handoff), site-wide stylesheet versions in project files
