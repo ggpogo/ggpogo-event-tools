@@ -10,9 +10,27 @@
 Eric now has real version control for the Event Tools app, set up for the
 first time this session. Two GitHub repos exist:
 
-- **`ggpogo/ggpogo-event-tools`** (private) — the app's source history.
+- **`ggpogo/ggpogo-event-tools`** (**public** as of Dec 2026 — was private
+  when this doc was first written) — the app's source history.
   The single evolving working file is `event-tools.html`; every delivery
   overwrites it and gets committed + tagged with its version number.
+
+  **What being public means for this repo.** Audited Dec 2026: no private
+  key material is committed. The Google service account JSON and
+  `SYNC_TRIGGER_KEY` live only as Cloudflare Worker secrets, never in the
+  source. The one credential-shaped value in the repo is
+  `CALENDAR_SYNC_KEY` in `event-tools.html`, and that was already public
+  by design — it ships in the WordPress page source at
+  ggpogo.com/event-tools/, because the app is a static page with no server
+  side to keep it on. The Google Calendar API key is likewise public and
+  restricted to the Calendar API. So nothing was newly exposed by the
+  visibility change.
+
+  **Going forward:** treat everything committed here as world-readable.
+  Never commit a Cloudflare secret, a service-account JSON, or a Firebase
+  admin credential. If a real secret ever does land in a commit, rotating
+  it is the fix — deleting the file is not, since the value stays in git
+  history and on any fork.
 - **`ggpogo/ggpogo-pokemon-icons`** (public) — badge art library for the
   Passport feature. Empty right now; naming convention documented in its
   own README (lowercase, spaces→hyphens, periods/apostrophes dropped,
