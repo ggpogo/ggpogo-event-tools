@@ -33,6 +33,8 @@ A finished **`v1.2.0`** exists but was deliberately **not** committed or deploye
 
 It was parked because fixing the description *format* doesn't fix the duplicate problem, and running the Worker is the thing that's unsafe — not its output format.
 
+**The v1.2.0 file is preserved** at `archive/calendar-sync-worker/ggpogo-calendar-sync-worker-v1.2.0-parked.js`. It sits under `archive/` on purpose: that tree is read-only by convention, so the file cannot be picked up and deployed by mistake, but the work is not lost either. Do not copy it to `workers/` without also deploying it to Cloudflare and solving the adoption problem below.
+
 **Keeping the repo at `v1.1.0` is intentional**, so the source here matches what Cloudflare is actually serving. Don't commit v1.2.0 without deploying it, or the two drift silently.
 
 ---
