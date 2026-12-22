@@ -48,7 +48,7 @@ As of 2026-09, root files are organized into per-project folders instead of sitt
 | `website/ggpogo-website-handoff.md` | Website state + open items |
 | `website/ggpogo-brand-guide.html` | Brand/style reference doc |
 | `workers/campfire-cors-proxy-worker.js` | Campfire Tools CORS proxy + scheduled stats refresh (Cloudflare Worker) |
-| `workers/ggpogo-calendar-sync-worker.js` | Calendar Sync Cloudflare Worker |
+| `workers/CALENDAR-SYNC-STATUS.md` | Calendar Sync retirement record — **the Worker is gone**, see below |
 | `commit.bat` | Version tagging + push automation (root — run from repo root) |
 
 **`ggpogo-site-styles.css` and `ggpogo-site-styles-CHANGELOG.md` are no longer in this repo.** The site-wide stylesheet migrated to the separate `ggpogo-website` repo (`deliverables/ggpogo-site-styles.css`, `docs/CHANGELOG.md`) as part of the 3a redesign — see that repo's handoff doc. Don't recreate these files here.
@@ -62,10 +62,13 @@ As of 2026-09, root files are organized into per-project folders instead of sitt
 
 The copy that used to live here was the retired v1.3 Astra-era build (Google My Maps embed, `gg-page-header`/`gg-map-card` classes the 2.x stylesheet no longer defines). Pasting it into WP 319 would wipe the interactive map. Don't recreate it here, and **never hand-edit the generated block** — fix the template and rebuild, or the next refresh silently reverts you.
 
+**Calendar Sync is retired (2026-12-22).** The Event Tools panel was removed in v2.25.0 and the `calendarSync:*` / `settings:calendarSync` Firebase paths are gone from both the rules and the database. **The Cloudflare Worker deletion is still outstanding** — see `workers/CALENDAR-SYNC-STATUS.md` for the current state and the steps. The GGPoGo Events calendar is maintained solely by the **scheduled-task pipeline** now. Don't rebuild the panel or redeploy the Worker without reading `workers/CALENDAR-SYNC-STATUS.md` first — the Worker duplicates events unless an adoption step is built, which is why it was retired.
+
 **`archive/` subdirectories** — every prior versioned build. Read-only in practice; never edit archived files, never resurrect one at root.
 
 ```
 archive/
+├── calendar-sync-worker/ (retired Worker v1.1.0, unshipped v1.2.0, breakdown doc)
 ├── engineering-reference/
 ├── events-sections/
 ├── firebase-rules/

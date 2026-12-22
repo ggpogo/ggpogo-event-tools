@@ -377,3 +377,27 @@ One safety change in the host-only Calendar Sync panel. No attendee-facing chang
 **Before flipping the flag back.** The Worker needs an adoption step — matching existing calendar events by title + start date and stamping them with its own `managedBy`/`syncKey` — or it will duplicate again. Background and the full reasoning are in `workers/CALENDAR-SYNC-STATUS.md`.
 
 No Firebase rules change.
+
+### v2.25.0 — retire Calendar Sync
+The host-only Calendar Sync panel is removed outright, not just disabled. No attendee-facing change.
+
+**Why retire rather than keep it parked.** v2.24.0 disabled the "Sync now" button because a run would have added duplicate calendar events. That bought safety but left the whole feature sitting in the app pretending to be one button away from working. It wasn't. Two things were true and neither was close to being fixed: the Worker needed an adoption step before it could coexist with the scheduled-task pipeline, and even with that built its descriptions would have been a downgrade — it has no boss-name, shiny-flag, featured-move or type-weakness extraction, while the scheduled task has been producing full `Featured raid bosses:`, `Prep notes:` and `Bonuses:` blocks since November. The pipeline that won is the one already doing the job.
+
+**What came out.** `CalendarSyncSettings` and its entire render path, the Quick Links tile, the `showCalendarSync` view gate, and the four constants — `CALENDAR_SYNC_PARKED`, `CALENDAR_SYNC_WORKER_URL`, `CALENDAR_SYNC_KEY`, `DEFAULT_CALENDAR_SYNC_SETTINGS`. About 20 KB off the delivered file (587,614 → 567,515 bytes).
+
+**Security note.** The Worker URL and its `SYNC_TRIGGER_KEY` were both plaintext in a public page, so anyone who viewed source had everything needed to POST a run — and a run was exactly the unsafe operation. Removing the constants stops publishing them going forward, but it does not retract what was already published: anyone who viewed the old source still holds both values. **Deleting the Cloudflare Worker is what actually closes this, and at the time of this release it is still outstanding** — the Cloudflare sign-in could not be completed. Until it is deleted, the endpoint remains reachable by anyone holding the old key. Steps and current state are in `workers/CALENDAR-SYNC-STATUS.md`.
+
+**Quick Links layout.** Dropping the tile left three tiles in a two-column grid, with an empty cell beside Passport settings. That tile now carries `gridColumn: "1 / -1"` so it spans the full width. No new tokens, no new components.
+
+**Firebase rules change — yes, this one has one.** `settings:calendarSync`, `calendarSync:lastRun` and `calendarSync:runs` are dropped from `firebase-database-rules.json` and deleted from the database. The latter two carried `".write": true` — writable with no authentication, because the Worker had no Firebase identity — so this closes two open write paths as well as cleaning up. Nothing else in the app read any of them.
+
+**Where the work went.** `workers/ggpogo-calendar-sync-worker.js` moved to `archive/calendar-sync-worker/ggpogo-calendar-sync-worker-v1.1.0-retired.js`, alongside the never-deployed `v1.2.0-parked` rewrite and the engineering breakdown. `workers/CALENDAR-SYNC-STATUS.md` is now the retirement record and explains what a rebuild would have to solve.
+
+**Untouched.** `website/events-sections.html` reads the public Calendar API directly and never involved the Worker. The Campfire CORS proxy Worker is unrelated and still live. No calendar events were added, changed or removed.
+
+### v2.25.1 — correct the v2.25.0 header
+Documentation only. No code difference from v2.25.0; the transformed script is byte-identical apart from the version string.
+
+v2.25.0's in-file changelog header stated that the Cloudflare Worker "has been deleted". It had not been — the Cloudflare dashboard sign-in failed its own verification step during that release, and the Worker is still deployed. The header now says only that this page stops publishing the URL and key, and points at `workers/CALENDAR-SYNC-STATUS.md`, which tracks the deletion as outstanding.
+
+Flagging it rather than quietly fixing it, because the claim mattered: the Worker URL and `SYNC_TRIGGER_KEY` were public for as long as the panel shipped, so anyone who viewed source still holds a working key. Until the Worker is deleted or its secret rotated, that endpoint is reachable, and a run inserts duplicate calendar events.

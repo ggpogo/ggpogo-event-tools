@@ -1,21 +1,26 @@
 <!--
-  v2.24.0 - Calendar Sync: pause the sync button
-  The Calendar Sync panel's "Sync now" button is disabled, and the card
-  now explains why instead of looking ready to run.
-  - Running a sync today would ADD DUPLICATE calendar events rather than
-    update anything. The sync only recognises entries it created itself,
-    and every event now on the GGPoGo Events calendar was added by the
-    other pipeline, so a run would see an empty calendar and insert a
-    second copy of all of them. Checked against the live calendar on
-    2026-12-21: 13 upcoming events, none of them the sync's.
-  - The rest of the panel is untouched. Keywords, cross-check sources,
-    default location and run history all still work, and the settings
-    apply whenever the sync is turned back on.
-  - One flag controls it: CALENDAR_SYNC_PARKED, next to the worker URL.
-    Set it to false once the worker can adopt existing events instead of
-    duplicating them. Background in workers/CALENDAR-SYNC-STATUS.md.
+  v2.25.1 - Retire Calendar Sync
+  The Calendar Sync panel is gone. It has been removed from the host tools
+  entirely, not just disabled.
+  - The sync was parked in v2.24.0 because running it would ADD DUPLICATE
+    calendar events. It has now been retired outright: the scheduled-task
+    pipeline has been maintaining the GGPoGo Events calendar on its own and
+    produces richer descriptions than the sync could.
+  - Removed: the Calendar Sync panel, its Quick Links tile, and the worker
+    URL and trigger key that used to ship in this page. Those two values
+    were readable by anyone viewing the page source, so this page stops
+    publishing them.
+  - Firebase paths settings:calendarSync, calendarSync:lastRun and
+    calendarSync:runs have been dropped from the rules and the database.
+    Two of them were writable without authentication.
+  - The worker source is preserved under archive/calendar-sync-worker/ and
+    the reasoning is written up in workers/CALENDAR-SYNC-STATUS.md, which
+    also tracks the one step still outstanding.
+  - Nothing else changes. The Events page calendar on the website is a
+    separate, display-only read of the public Calendar API and is untouched.
 
-  Full history: event-tools/ggpogo-event-tools-CHANGELOG.md
+  v2.25.0 superseded same-day: its header claimed the Cloudflare worker had
+  already been deleted. It had not. Wording corrected; no code difference.
 -->
 <div id="ggpogo-event-tools-root" style="min-height: 100vh; width: 100%;"></div>
 
@@ -1980,16 +1985,10 @@
                   <div style={{ fontWeight: 700, fontSize: 12, color: c.ink, marginTop: 8 }}>Meetup Stats</div>
                 </Paper>
               </div>
-              <div onClick={() => setView("passportsettings")} style={{ cursor: "pointer" }}>
+              <div onClick={() => setView("passportsettings")} style={{ cursor: "pointer", gridColumn: "1 / -1" }}>
                 <Paper c={c} accent={c.purple} style={{ padding: "14px 10px", textAlign: "center" }}>
                   <IconBox emoji="🏅" bg={c.purple + "33"} border={c.purpleDeep} size={36} fontSize={18} />
                   <div style={{ fontWeight: 700, fontSize: 12, color: c.ink, marginTop: 8 }}>Passport settings</div>
-                </Paper>
-              </div>
-              <div onClick={() => setView("calendarsync")} style={{ cursor: "pointer" }}>
-                <Paper c={c} accent={c.blue} style={{ padding: "14px 10px", textAlign: "center" }}>
-                  <IconBox emoji="🗓️" bg={c.blue + "33"} border={c.blueDeep} size={36} fontSize={18} />
-                  <div style={{ fontWeight: 700, fontSize: 12, color: c.ink, marginTop: 8 }}>Calendar Sync</div>
                 </Paper>
               </div>
             </div>
@@ -9685,347 +9684,6 @@
   }
 
   // ───────────────────────────────────────────────────────────
-  // CALENDAR SYNC — host-only panel for the GGPoGo Events Google
-  // Calendar automation (ggpogo-calendar-sync-worker.js, a separate
-  // Cloudflare Worker). "Sync now" POSTs to the Worker's on-demand
-  // endpoint; the Worker itself reads settings:calendarSync before
-  // scraping and writes its result to calendarSync:lastRun and
-  // calendarSync:runs when done, so this panel reflects any run —
-  // manual or a future scheduled one — not just the one it triggered.
-  // ───────────────────────────────────────────────────────────
-
-  // Fill these in after deploying the Worker: its live URL (Settings →
-  // Domains & Routes on the Worker) and the exact SYNC_TRIGGER_KEY
-  // secret value configured there (Settings → Variables and Secrets).
-  // This mirrors how the Calendar API key/ID are already handled in
-  // this file — a value only a host would use, shipped in the static
-  // page rather than kept server-side, since there is no server side
-  // here to keep it on.
-  // The Worker is parked. Running it today would CREATE DUPLICATE events
-  // rather than update anything: listManagedEvents() only finds events the
-  // Worker itself created (extendedProperties.private.managedBy), and every
-  // event now on the calendar was made by the scheduled-task pipeline, which
-  // sets no such property. So a run would find an empty calendar, match no
-  // syncKey, and insert a fresh copy of every in-scope Leek Duck event
-  // alongside the one already there. Verified 2026-12-21 across the full
-  // 120-day window: 13 events, none of them the Worker's.
-  // Flip this to false only once the Worker can adopt existing events.
-  // See workers/CALENDAR-SYNC-STATUS.md in the repo.
-  const CALENDAR_SYNC_PARKED = true;
-
-  const CALENDAR_SYNC_WORKER_URL = "https://ggpogo-calendar-sync.nianiiki14.workers.dev/";
-  const CALENDAR_SYNC_KEY = "89a274da3e31d24bad793813c1bd8fa1e14f4f4851040a14";
-
-  const DEFAULT_CALENDAR_SYNC_SETTINGS = {
-    inclusionKeywords: ["raid hour", "community day", "raid day", "max battle day", "go fest", "go tour", "go wild", "finale"],
-    crossCheckSources: { dittobase: true, goHub: true },
-    defaultLocation: "Garden Grove Park, 9301 Westminster Blvd., Garden Grove, CA 92844, USA",
-  };
-
-  function CalendarSyncSettings({ c, setView }) {
-    const [settings, setSettings] = useState(DEFAULT_CALENDAR_SYNC_SETTINGS);
-    const [loading, setLoading] = useState(true);
-    const [saved, setSaved] = useState(false);
-    const [newKeyword, setNewKeyword] = useState("");
-    const [locationDraft, setLocationDraft] = useState("");
-
-    const [syncing, setSyncing] = useState(false);
-    const [syncError, setSyncError] = useState("");
-    const [lastRun, setLastRun] = useState(null);
-    const [runHistory, setRunHistory] = useState([]);
-    const [showHistory, setShowHistory] = useState(false);
-
-    useEffect(() => {
-      (async () => {
-        const s = await FB.get("settings:calendarSync");
-        let merged = DEFAULT_CALENDAR_SYNC_SETTINGS;
-        if (s) {
-          merged = {
-            inclusionKeywords: Array.isArray(s.inclusionKeywords) ? s.inclusionKeywords : DEFAULT_CALENDAR_SYNC_SETTINGS.inclusionKeywords,
-            crossCheckSources: s.crossCheckSources ? { ...DEFAULT_CALENDAR_SYNC_SETTINGS.crossCheckSources, ...s.crossCheckSources } : DEFAULT_CALENDAR_SYNC_SETTINGS.crossCheckSources,
-            defaultLocation: s.defaultLocation || DEFAULT_CALENDAR_SYNC_SETTINGS.defaultLocation,
-          };
-        }
-        setSettings(merged);
-        setLocationDraft(merged.defaultLocation);
-        setLoading(false);
-      })();
-    }, []);
-
-    useEffect(() => {
-      const unwatch1 = FB.watch("calendarSync:lastRun", (val) => setLastRun(val || null));
-      const unwatch2 = FB.watch("calendarSync:runs", (val) => {
-        if (!val) { setRunHistory([]); return; }
-        const arr = Object.entries(val).map(([id, run]) => ({ id, ...run }));
-        arr.sort((a, b) => (b.ranAt || "").localeCompare(a.ranAt || ""));
-        setRunHistory(arr.slice(0, 10));
-      });
-      return () => { unwatch1(); unwatch2(); };
-    }, []);
-
-    const save = async (next) => {
-      setSettings(next);
-      await FB.set("settings:calendarSync", next);
-      setSaved(true);
-      setTimeout(() => setSaved(false), 2500);
-    };
-
-    const addKeyword = () => {
-      const kw = newKeyword.trim().toLowerCase();
-      if (!kw) { return; }
-      if (settings.inclusionKeywords.includes(kw)) { setNewKeyword(""); return; }
-      save({ ...settings, inclusionKeywords: [...settings.inclusionKeywords, kw] });
-      setNewKeyword("");
-    };
-    const removeKeyword = (kw) => {
-      save({ ...settings, inclusionKeywords: settings.inclusionKeywords.filter((k) => k !== kw) });
-    };
-    const toggleSource = (key, val) => {
-      save({ ...settings, crossCheckSources: { ...settings.crossCheckSources, [key]: val } });
-    };
-    const saveLocation = () => {
-      const trimmed = locationDraft.trim();
-      if (!trimmed) return;
-      save({ ...settings, defaultLocation: trimmed });
-    };
-
-    const runSyncNow = async () => {
-      setSyncing(true);
-      setSyncError("");
-      try {
-        const res = await fetch(CALENDAR_SYNC_WORKER_URL, {
-          method: "POST",
-          headers: { "X-Sync-Key": CALENDAR_SYNC_KEY },
-        });
-        const body = await res.json().catch(() => null);
-        if (!res.ok) {
-          let errorMessage = `Sync failed (HTTP ${res.status})`;
-          if (body) {
-            if (body.error) errorMessage = body.error;
-          }
-          setSyncError(errorMessage);
-        }
-        // The Worker writes its own result to Firebase whether this
-        // request succeeded or it caught an error internally — the
-        // calendarSync:lastRun listener above picks it up either way.
-        // Nothing else to do here on a clean 200.
-      } catch (err) {
-        let detail = String(err);
-        if (err) {
-          if (err.message) detail = err.message;
-        }
-        setSyncError("Could not reach the sync worker: " + detail);
-      }
-      setSyncing(false);
-    };
-
-    if (loading) return <CenterMsg c={c} text="Loading…" />;
-
-    let flagged = [];
-    if (lastRun) {
-      if (Array.isArray(lastRun.flagged)) flagged = lastRun.flagged;
-    }
-    let errors = [];
-    if (lastRun) {
-      if (Array.isArray(lastRun.errors)) errors = lastRun.errors;
-    }
-    let crossCheckIssues = [];
-    if (lastRun) {
-      if (Array.isArray(lastRun.crossCheckIssues)) crossCheckIssues = lastRun.crossCheckIssues;
-    }
-    const hasWarnings = flagged.length > 0 || errors.length > 0 || crossCheckIssues.length > 0;
-
-    return (
-      <div style={{ maxWidth: 460, margin: "0 auto" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 20 }}>
-          <BackButton c={c} onClick={() => setView("home")} />
-          <div style={{ flex: 1 }}>
-            <div style={{ fontWeight: 700, fontSize: 22, color: "#fff", textShadow: "0 2px 4px rgba(0,0,0,0.25)", lineHeight: 1.1 }}>Calendar Sync</div>
-            <div style={{ fontSize: 13, color: c.blue, fontWeight: 600, marginTop: 2 }}>GGPoGo Events automation</div>
-          </div>
-        </div>
-
-        {CALENDAR_SYNC_PARKED ? (
-          <Paper c={c} accent={c.sun} style={{ marginBottom: 14 }}>
-            <div style={{ fontWeight: 700, fontSize: 15, color: c.ink, marginBottom: 4, display: "flex", alignItems: "center", gap: 6 }}>
-              <Icon name="warning" size={14} /> Sync is paused
-            </div>
-            <div style={{ fontSize: 11, color: c.inkMute, lineHeight: 1.5, marginBottom: 10 }}>
-              Running a sync right now would <b>add duplicate events</b>, not update the calendar. The sync only recognises entries it created itself, and every event currently on the calendar was added another way — so it would see an empty calendar and make a second copy of everything.
-            </div>
-            <div style={{ fontSize: 11, color: c.inkMute, lineHeight: 1.5, marginBottom: 12 }}>
-              Nothing is broken, and the calendar is being kept up to date without this. The settings below still apply whenever the sync is switched back on.
-            </div>
-            <StickerBtn fill={c.paperEdge} shadow={c.paperEdge} disabled={true} style={{ width: "100%", display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8, opacity: 0.65, cursor: "not-allowed" }}>
-              <Icon name="refresh" size={15} /> Sync now
-            </StickerBtn>
-          </Paper>
-        ) : (
-          <Paper c={c} accent={c.blue} style={{ marginBottom: 14 }}>
-            <div style={{ fontWeight: 700, fontSize: 15, color: c.ink, marginBottom: 4 }}>Sync now</div>
-            <div style={{ fontSize: 11, color: c.inkMute, lineHeight: 1.5, marginBottom: 12 }}>
-              Pulls current events from Leek Duck (plus Dittobase/GO Hub cross-checks, if enabled below) and creates or updates matching entries on the GGPoGo Events calendar. Never deletes — anything missing from the sources shows up as a flag below for you to review.
-            </div>
-            <StickerBtn fill={c.blue} shadow={c.blueDeep} onClick={runSyncNow} disabled={syncing} style={{ width: "100%", display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
-              {syncing ? "Syncing…" : (<><Icon name="refresh" size={15} /> Sync now</>)}
-            </StickerBtn>
-            {syncError ? (
-              <div style={{ fontSize: 11, color: c.strawDeep, fontWeight: 700, marginTop: 10, display: "flex", alignItems: "flex-start", gap: 4 }}>
-                <Icon name="warning" size={12} style={{ marginTop: 1, flexShrink: 0 }} /> {syncError}
-              </div>
-            ) : null}
-          </Paper>
-        )}
-
-        <Paper c={c} accent={hasWarnings ? c.sun : c.grassMid} style={{ marginBottom: 14 }}>
-          <div style={{ fontWeight: 700, fontSize: 15, color: c.ink, marginBottom: 4 }}>Last run</div>
-          {lastRun ? (
-            <>
-              <div style={{ fontSize: 11, color: c.inkMute, marginBottom: 10 }}>
-                {new Date(lastRun.ranAt).toLocaleString()} — scanned {lastRun.scanned}, {lastRun.inScope} in scope
-              </div>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: 12 }}>
-                <div style={{ textAlign: "center" }}>
-                  <div style={{ fontSize: 22, fontWeight: 700, color: c.grassDeep }}>{lastRun.added ? lastRun.added.length : 0}</div>
-                  <div style={{ fontSize: 10, color: c.inkMute, fontWeight: 700, letterSpacing: 0.5 }}>ADDED</div>
-                </div>
-                <div style={{ textAlign: "center" }}>
-                  <div style={{ fontSize: 22, fontWeight: 700, color: c.blueDeep }}>{lastRun.updated ? lastRun.updated.length : 0}</div>
-                  <div style={{ fontSize: 10, color: c.inkMute, fontWeight: 700, letterSpacing: 0.5 }}>UPDATED</div>
-                </div>
-                <div style={{ textAlign: "center" }}>
-                  <div style={{ fontSize: 22, fontWeight: 700, color: c.inkMute }}>{lastRun.unchanged || 0}</div>
-                  <div style={{ fontSize: 10, color: c.inkMute, fontWeight: 700, letterSpacing: 0.5 }}>UNCHANGED</div>
-                </div>
-              </div>
-
-              {errors.length > 0 ? (
-                <div style={{ marginBottom: 10 }}>
-                  <div style={{ fontSize: 11, fontWeight: 700, color: c.strawDeep, marginBottom: 6 }}>Errors ({errors.length})</div>
-                  {errors.map((e, i) => (
-                    <div key={i} style={{ fontSize: 11, color: c.ink, background: c.strawberry + "15", borderRadius: 8, padding: "6px 10px", marginBottom: 4 }}>
-                      <strong>{e.title}</strong>{e.start ? ` — ${new Date(e.start).toLocaleDateString()}` : ""}: {e.detail}
-                    </div>
-                  ))}
-                </div>
-              ) : null}
-
-              {flagged.length > 0 ? (
-                <div style={{ marginBottom: 10 }}>
-                  <div style={{ fontSize: 11, fontWeight: 700, color: c.sunDeep, marginBottom: 6 }}>Flagged for review ({flagged.length})</div>
-                  {flagged.map((f, i) => (
-                    <div key={i} style={{ fontSize: 11, color: c.ink, background: c.sun + "22", borderRadius: 8, padding: "6px 10px", marginBottom: 4 }}>
-                      <strong>{f.title}</strong>{f.start ? ` — ${new Date(f.start).toLocaleDateString()}` : ""}<br />
-                      {f.reason}{" "}
-                      {f.calendarLink ? <a href={f.calendarLink} target="_blank" rel="noreferrer" style={{ color: c.blueDeep, fontWeight: 700 }}>Open on calendar</a> : null}
-                    </div>
-                  ))}
-                </div>
-              ) : null}
-
-              {crossCheckIssues.length > 0 ? (
-                <div>
-                  <div style={{ fontSize: 11, fontWeight: 700, color: c.inkSoft, marginBottom: 6 }}>Cross-check notes ({crossCheckIssues.length})</div>
-                  {crossCheckIssues.map((msg, i) => (
-                    <div key={i} style={{ fontSize: 11, color: c.inkMute, marginBottom: 4 }}>• {msg}</div>
-                  ))}
-                </div>
-              ) : null}
-
-              {!hasWarnings ? (
-                <div style={{ fontSize: 11, color: c.grassDeep, fontWeight: 700, display: "flex", alignItems: "center", gap: 4 }}>
-                  <Icon name="check" size={11} /> No warnings from this run
-                </div>
-              ) : null}
-            </>
-          ) : (
-            <div style={{ fontSize: 12, color: c.inkMute }}>No sync has run yet.</div>
-          )}
-        </Paper>
-
-        {runHistory.length > 1 ? (
-          <Paper c={c} style={{ marginBottom: 14 }}>
-            <button onClick={() => setShowHistory(!showHistory)} style={{ background: "none", border: "none", cursor: "pointer", padding: 0, width: "100%", textAlign: "left", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-              <div style={{ fontWeight: 700, fontSize: 13, color: c.ink }}>Past runs ({runHistory.length})</div>
-              <Icon name={showHistory ? "collapse" : "expand"} size={14} />
-            </button>
-            {showHistory ? (
-              <div style={{ marginTop: 10 }}>
-                {runHistory.map((run) => {
-                  const warnCount = (run.flagged ? run.flagged.length : 0) + (run.errors ? run.errors.length : 0);
-                  return (
-                    <div key={run.id} style={{ fontSize: 11, color: c.inkMute, padding: "6px 0", borderBottom: `1px solid ${c.paperEdge}` }}>
-                      {new Date(run.ranAt).toLocaleString()} — {run.added ? run.added.length : 0} added, {run.updated ? run.updated.length : 0} updated, {warnCount} warning{warnCount !== 1 ? "s" : ""}
-                    </div>
-                  );
-                })}
-              </div>
-            ) : null}
-          </Paper>
-        ) : null}
-
-        <Paper c={c} accent={c.purple} style={{ marginBottom: 14 }}>
-          <div style={{ fontWeight: 700, fontSize: 15, color: c.ink, marginBottom: 4 }}>Inclusion keywords</div>
-          <div style={{ fontSize: 11, color: c.inkMute, lineHeight: 1.5, marginBottom: 10 }}>
-            An event's title must contain one of these (not case-sensitive) to be synced.
-          </div>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 10 }}>
-            {settings.inclusionKeywords.map((kw) => (
-              <div key={kw} style={{ display: "flex", alignItems: "center", gap: 6, background: c.purple + "22", border: `2px solid ${c.purple}`, borderRadius: 999, padding: "6px 10px 6px 14px" }}>
-                <span style={{ fontWeight: 700, fontSize: 13, color: c.purpleDeep }}>{kw}</span>
-                <button onClick={() => removeKeyword(kw)} style={{ background: "none", border: "none", cursor: "pointer", color: c.purpleDeep, fontSize: 15, lineHeight: 1, padding: 0 }} aria-label={`Remove ${kw}`}>×</button>
-              </div>
-            ))}
-          </div>
-          <div style={{ display: "flex", gap: 8 }}>
-            <input value={newKeyword} onChange={(e) => setNewKeyword(e.target.value)} placeholder="e.g. spotlight hour" onKeyDown={(e) => { if (e.key === "Enter") addKeyword(); }} />
-            <StickerBtn fill={c.purple} shadow={c.purpleDeep} small onClick={addKeyword} disabled={!newKeyword.trim()}>Add</StickerBtn>
-          </div>
-        </Paper>
-
-        <Paper c={c} accent={c.orange} style={{ marginBottom: 14 }}>
-          <div style={{ fontWeight: 700, fontSize: 15, color: c.ink, marginBottom: 4 }}>Cross-check sources</div>
-          <div style={{ fontSize: 11, color: c.inkMute, lineHeight: 1.5, marginBottom: 10 }}>
-            Leek Duck always drives what gets created or updated. These two are best-effort cross-checks only — turning one off just stops noting where it disagrees with Leek Duck.
-          </div>
-          {[{ key: "dittobase", label: "Dittobase" }, { key: "goHub", label: "Pokémon GO Hub" }].map((src) => (
-            <div key={src.key} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "10px 0", borderBottom: `1px solid ${c.paperEdge}` }}>
-              <div style={{ fontSize: 13, fontWeight: 600, color: c.ink }}>{src.label}</div>
-              <label style={{ position: "relative", display: "inline-block", width: 42, height: 24, cursor: "pointer" }}>
-                <input type="checkbox" checked={!!settings.crossCheckSources[src.key]} onChange={(e) => toggleSource(src.key, e.target.checked)} style={{ opacity: 0, width: 0, height: 0 }} />
-                <span style={{
-                  position: "absolute", inset: 0, borderRadius: 999,
-                  background: settings.crossCheckSources[src.key] ? c.grassMid : c.paperEdge,
-                  transition: "background 0.15s",
-                }}>
-                  <span style={{
-                    position: "absolute", top: 3, left: settings.crossCheckSources[src.key] ? 21 : 3,
-                    width: 18, height: 18, borderRadius: "50%", background: "#fff",
-                    transition: "left 0.15s", boxShadow: "0 1px 2px rgba(0,0,0,0.2)",
-                  }} />
-                </span>
-              </label>
-            </div>
-          ))}
-        </Paper>
-
-        <Paper c={c} accent={c.grassMid}>
-          <div style={{ fontWeight: 700, fontSize: 15, color: c.ink, marginBottom: 4 }}>Default location</div>
-          <div style={{ fontSize: 11, color: c.inkMute, lineHeight: 1.5, marginBottom: 10 }}>
-            Used for any in-scope event whose source page doesn't state its own location.
-          </div>
-          <input value={locationDraft} onChange={(e) => setLocationDraft(e.target.value)} style={{ width: "100%", marginBottom: 10 }} />
-          <StickerBtn fill={c.grassMid} shadow={c.grassDeep} onClick={saveLocation} disabled={!locationDraft.trim() || locationDraft.trim() === settings.defaultLocation} style={{ width: "100%" }}>
-            Save location
-          </StickerBtn>
-        </Paper>
-
-        {saved ? <div style={{ textAlign: "center", fontSize: 12, color: c.grassDeep, fontWeight: 700, marginTop: 12 }}>✓ Saved</div> : null}
-      </div>
-    );
-  }
-
-  // ───────────────────────────────────────────────────────────
   // ERROR BOUNDARY — catches render crashes (e.g. invalid hook
   // order, bad data shapes) and shows a readable message + the
   // recent diagnostics log instead of a blank page.
@@ -10133,7 +9791,7 @@
   // Bump this with every release so the live page always shows what's
   // actually deployed — no more guessing whether a paste went through,
   // or which version is live when reporting a field issue.
-  const APP_VERSION = "v2.24.0";
+  const APP_VERSION = "v2.25.1";
 
   function VersionFooter() {
     return (
@@ -10365,7 +10023,6 @@
     const showPassport = view === "passport" ? isHost : false;
     const showPassportSettings = view === "passportsettings" ? isHost : false;
     const showMyPassport = view === "mypassport" ? !!authUser : false;
-    const showCalendarSync = view === "calendarsync" ? isHost : false;
 
     return (
       <div style={pageStyle}>
@@ -10387,7 +10044,6 @@
         {showPassport ? <PassportApp setView={setView} c={c} /> : null}
         {showPassportSettings ? <PassportSettings c={c} setView={setView} /> : null}
         {showMyPassport ? <MyPassport setView={setView} c={c} authUser={authUser} /> : null}
-        {showCalendarSync ? <CalendarSyncSettings c={c} setView={setView} /> : null}
         <DiagnosticsPanel enabled={showDiagnostics} />
         <VersionFooter />
       </div>
