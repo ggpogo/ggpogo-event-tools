@@ -3,32 +3,28 @@
 **Parked:** 2026-12-21 · **Retired:** 2026-12-22
 **Last deployed version:** `v1.1.0`
 
-The app side of this retirement is done. **One step is still outstanding: the
-Cloudflare Worker itself has not been deleted yet.** See "Outstanding" below.
-
-If you are looking for how the GGPoGo Events calendar is maintained today, it is
-the **scheduled-task pipeline**, not this.
+This retirement is complete. This file is the tombstone — nothing described here
+is live. If you are looking for how the GGPoGo Events calendar is maintained
+today, it is the **scheduled-task pipeline**, not this.
 
 ---
 
-## ⚠️ Outstanding — delete the Cloudflare Worker
+## The key exposure, and why deletion was the fix
 
-This was attempted on 2026-12-22 and could not be completed: the Cloudflare
-dashboard sign-in failed its own verification step twice in a row.
+The Worker URL and its `SYNC_TRIGGER_KEY` were both plaintext in a public page for
+as long as the panel shipped. Anyone who viewed source in that window still holds
+both values, and a POST with them would trigger a run — precisely the unsafe
+operation, because a run inserts duplicate calendar events.
 
-**Why it still matters.** The Worker URL and its `SYNC_TRIGGER_KEY` were both
-plaintext in a public page for as long as the panel shipped. Anyone who viewed
-source in that window still holds both values, and a POST with them triggers a run
-— which is precisely the unsafe operation, because a run inserts duplicate calendar
-events. Removing the constants in v2.25.0 stops republishing them; it does not
-retract what was already published. **Only deleting the Worker closes this.**
+Removing the constants in v2.25.0 stopped republishing them but did not retract
+what was already out. **Deleting the Worker is what actually closed it.** Done
+2026-12-22; `https://ggpogo-calendar-sync.nianiiki14.workers.dev/` now returns 404,
+so every published copy of the key is inert.
 
-**Steps:** Cloudflare dashboard → Workers & Pages → `ggpogo-calendar-sync` →
-Settings → Delete. If deleting outright isn't wanted, rotating `SYNC_TRIGGER_KEY`
-(Settings → Variables and Secrets) invalidates every published copy of the key and
-closes the same hole, leaving the deployment in place.
-
-When this is done, update this section and the `CLAUDE.md` note that points at it.
+The Google **service account** the Worker authenticated with still exists in Google
+Cloud — its private key was a Worker secret and went with the Worker, but the
+account itself was not touched. Revoking or deleting it there is optional cleanup,
+not a live exposure.
 
 ---
 
@@ -36,7 +32,7 @@ When this is done, update this section and the `CLAUDE.md` note that points at i
 
 | Thing | Where it was | State |
 |---|---|---|
-| Cloudflare Worker `ggpogo-calendar-sync` | `*.workers.dev` | ⚠️ **Still deployed — see above** |
+| Cloudflare Worker `ggpogo-calendar-sync` | `*.workers.dev` | **Deleted 2026-12-22** (URL now 404) |
 | Calendar Sync panel | `event-tools.html` (host tools) | **Removed in v2.25.0** |
 | Quick Links tile | Event Tools host landing | **Removed in v2.25.0** |
 | `CALENDAR_SYNC_WORKER_URL` / `CALENDAR_SYNC_KEY` | shipped in page source | **Removed in v2.25.0** |

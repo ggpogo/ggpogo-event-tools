@@ -62,7 +62,7 @@ As of 2026-09, root files are organized into per-project folders instead of sitt
 
 The copy that used to live here was the retired v1.3 Astra-era build (Google My Maps embed, `gg-page-header`/`gg-map-card` classes the 2.x stylesheet no longer defines). Pasting it into WP 319 would wipe the interactive map. Don't recreate it here, and **never hand-edit the generated block** — fix the template and rebuild, or the next refresh silently reverts you.
 
-**Calendar Sync is retired (2026-12-22).** The Event Tools panel was removed in v2.25.0 and the `calendarSync:*` / `settings:calendarSync` Firebase paths are gone from both the rules and the database. **The Cloudflare Worker deletion is still outstanding** — see `workers/CALENDAR-SYNC-STATUS.md` for the current state and the steps. The GGPoGo Events calendar is maintained solely by the **scheduled-task pipeline** now. Don't rebuild the panel or redeploy the Worker without reading `workers/CALENDAR-SYNC-STATUS.md` first — the Worker duplicates events unless an adoption step is built, which is why it was retired.
+**Calendar Sync is retired (2026-12-22).** The Event Tools panel was removed in v2.25.x, the Cloudflare Worker is deleted (its URL now 404s), and the `calendarSync:*` / `settings:calendarSync` Firebase paths are gone from both the rules and the database. The GGPoGo Events calendar is maintained solely by the **scheduled-task pipeline** now. Don't rebuild the panel or redeploy the Worker without reading `workers/CALENDAR-SYNC-STATUS.md` first — the Worker duplicates events unless an adoption step is built, which is why it was retired.
 
 **`archive/` subdirectories** — every prior versioned build. Read-only in practice; never edit archived files, never resurrect one at root.
 

@@ -401,3 +401,12 @@ Documentation only. No code difference from v2.25.0; the transformed script is b
 v2.25.0's in-file changelog header stated that the Cloudflare Worker "has been deleted". It had not been — the Cloudflare dashboard sign-in failed its own verification step during that release, and the Worker is still deployed. The header now says only that this page stops publishing the URL and key, and points at `workers/CALENDAR-SYNC-STATUS.md`, which tracks the deletion as outstanding.
 
 Flagging it rather than quietly fixing it, because the claim mattered: the Worker URL and `SYNC_TRIGGER_KEY` were public for as long as the panel shipped, so anyone who viewed source still holds a working key. Until the Worker is deleted or its secret rotated, that endpoint is reachable, and a run inserts duplicate calendar events.
+
+### v2.25.2 — Cloudflare Worker deleted; header finalised
+Documentation only. No code difference from v2.25.1 beyond the version string.
+
+The `ggpogo-calendar-sync` Cloudflare Worker has now actually been deleted. `https://ggpogo-calendar-sync.nianiiki14.workers.dev/` returns 404, which retires every already-published copy of `SYNC_TRIGGER_KEY` — the exposure that removing the constants in v2.25.0 could not close on its own. The Worker had no custom domains, routes, bindings or cron triggers, so nothing else depended on it. The Campfire CORS proxy Worker is a separate deployment and was not touched.
+
+The in-file header now states the deletion plainly and drops the v2.25.0 supersession note, restoring the single-version header convention. Full supersession history stays here: v2.25.0 claimed the deletion before it happened, v2.25.1 corrected the wording while it was still pending, v2.25.2 records it as done.
+
+The Google service account the Worker authenticated with still exists in Google Cloud. Its private key lived only as a Worker secret and went with the Worker, so this is optional cleanup rather than a live exposure.

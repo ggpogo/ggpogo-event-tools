@@ -1,5 +1,5 @@
 <!--
-  v2.25.1 - Retire Calendar Sync
+  v2.25.2 - Retire Calendar Sync
   The Calendar Sync panel is gone. It has been removed from the host tools
   entirely, not just disabled.
   - The sync was parked in v2.24.0 because running it would ADD DUPLICATE
@@ -8,19 +8,17 @@
     produces richer descriptions than the sync could.
   - Removed: the Calendar Sync panel, its Quick Links tile, and the worker
     URL and trigger key that used to ship in this page. Those two values
-    were readable by anyone viewing the page source, so this page stops
-    publishing them.
+    were readable by anyone viewing the page source, so removing them here
+    stops republishing them.
+  - The Cloudflare worker has been deleted, which is what actually retires
+    the trigger key that was already published. Its URL now returns 404.
   - Firebase paths settings:calendarSync, calendarSync:lastRun and
     calendarSync:runs have been dropped from the rules and the database.
     Two of them were writable without authentication.
   - The worker source is preserved under archive/calendar-sync-worker/ and
-    the reasoning is written up in workers/CALENDAR-SYNC-STATUS.md, which
-    also tracks the one step still outstanding.
+    the reasoning is written up in workers/CALENDAR-SYNC-STATUS.md.
   - Nothing else changes. The Events page calendar on the website is a
     separate, display-only read of the public Calendar API and is untouched.
-
-  v2.25.0 superseded same-day: its header claimed the Cloudflare worker had
-  already been deleted. It had not. Wording corrected; no code difference.
 -->
 <div id="ggpogo-event-tools-root" style="min-height: 100vh; width: 100%;"></div>
 
@@ -9791,7 +9789,7 @@
   // Bump this with every release so the live page always shows what's
   // actually deployed — no more guessing whether a paste went through,
   // or which version is live when reporting a field issue.
-  const APP_VERSION = "v2.25.1";
+  const APP_VERSION = "v2.25.2";
 
   function VersionFooter() {
     return (
