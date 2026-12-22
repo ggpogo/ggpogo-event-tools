@@ -364,3 +364,16 @@ The last batch of fixes from the weekend's meetups, all display changes.
 **Smaller Google sign-in.** Sign-in was much less used than expected, and a full-width button made it look like the main action. New `GoogleSignInPill` (with a shared `GoogleMark`) is a small outlined pill with the Google mark. It replaces the blue button on the landing page's name card, whose copy now asks "Want your history and badges saved between meetups?", and both gold buttons in `OptionalProfileSignInCard`, which also drops the trophy icon. Passport check-in's buttons keep their full size on purpose: signing in is required there, so it's the only action on that card.
 
 No Firebase rules change.
+
+### v2.24.0 — Calendar Sync: pause the sync button
+One safety change in the host-only Calendar Sync panel. No attendee-facing change.
+
+**Why.** Running a sync would have *added duplicate events* to the GGPoGo Events calendar rather than updating it. `listManagedEvents()` finds events by `extendedProperties.private.managedBy = "ggpogo-calendar-sync"`, so the Worker only ever sees entries it created itself. Every event on the calendar had since been created by the separate scheduled-task pipeline, which sets no such property. A run would therefore have found an empty calendar, matched no `syncKey`, and inserted a second copy of every in-scope Leek Duck event beside the one already there. Checked against the live calendar on 2026-12-21: 13 upcoming events across the full 120-day window, none of them the Worker's. The two it did create in Aug 2026 had aged out of the lookahead.
+
+**The change.** New `CALENDAR_SYNC_PARKED` constant sits next to `CALENDAR_SYNC_WORKER_URL`. When true, the "Sync now" card renders with a `c.sun` warning accent, a plain-language explanation of what a run would do, and the button disabled. When false it renders exactly as before. `runSyncNow` and the original card are kept intact behind the flag, so reviving the sync is a one-line change rather than a rewrite.
+
+**What is untouched.** Inclusion keywords, the Dittobase/GO Hub cross-check toggles, default location and the last-run/past-runs history all still work and still save to `settings:calendarSync`. Those settings apply whenever the sync is switched back on.
+
+**Before flipping the flag back.** The Worker needs an adoption step — matching existing calendar events by title + start date and stamping them with its own `managedBy`/`syncKey` — or it will duplicate again. Background and the full reasoning are in `workers/CALENDAR-SYNC-STATUS.md`.
+
+No Firebase rules change.
