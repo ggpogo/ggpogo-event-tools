@@ -62,6 +62,23 @@ These addressed the open issues from v1.4.2's field test:
 
 ---
 
+## Decisions on record
+
+### Homepage cadence cards stay at three (decided 2026-12-22)
+
+**Do not add a fourth card for Max Battles.** This was proposed when Max Battle Hour events were added to the Events page, and rejected by Eric.
+
+**The reasoning:** Raid Days don't have their own homepage card either — `TYPE_KEYWORDS` on the homepage is `raidhour`, `communityday` and `major`, where `major` is only `go fest | go tour | go wild | finale`. Giving Max Battles a card while an equally significant event type has none would be inconsistent. More importantly, the three cards describe a **cadence** — every week, every month, the big ones — and a fourth for "occasional special raids" quietly converts that into an incomplete event list, which is a worse thing to be.
+
+**If it is ever revisited,** the option on the table is *combining* rather than adding: a single "Raid & Max Battle Events" card replacing the third. That is a rewrite of the third card's meaning, not an addition, and needs its own design pass.
+
+**Two practical blockers** a future attempt will hit anyway:
+
+- *No free accent colour.* The stylesheet defines exactly three tints — `--gg-tint-blue`, `--gg-tint-green`, `--gg-tint-orange` — one per existing card. `--gg-gold` is reserved for tip boxes and must not be repurposed. A fourth card means either reusing a tint or adding a token, and new colour tokens need explicit discussion.
+- *Folding it into `major` does not work.* The matcher takes the soonest match and stops, so a Max Battle Hour would occupy the "NEXT:" line on the GO Fest card and push out a genuine tentpole.
+
+Max Battle events still surface on the **Events page** "Special events" card, which carries `max battle day|max battle hour` in its `data-keywords`. The homepage is intentionally not an exhaustive event list.
+
 ## Pending — for next session
 
 ### High priority
