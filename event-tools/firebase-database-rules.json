@@ -88,6 +88,10 @@
       ".read": "auth != null",
       ".write": "auth != null"
     },
+    "an:current": {
+      ".read": true,
+      ".write": "auth != null"
+    },
     "gw:session": {
       ".read": true,
       ".write": "auth != null"

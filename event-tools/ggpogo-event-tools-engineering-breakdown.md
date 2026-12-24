@@ -600,3 +600,51 @@ Losing a stock race is not an error path. The spin loop re-picks from the remain
 - `firebase-database-rules.json` — new `gc:session`, `gc:prizes`, `gc:spins`, `gc:log`, `gc:history` rules.
 - `ggpogo-event-tools-CHANGELOG.md` — v2.18.0 entry.
 - `ggpogo-event-tools-engineering-breakdown.md` — this section (new).
+
+---
+
+## Session: 2026-12-24 — Campfire API token, proxy hardening, and Announcements (v2.26.0)
+
+Two pieces of work: closing out the Campfire Tools API token Topi issued, and shipping the first of the four features agreed after the December roadmap.
+
+### Part 1 — the API token and what it forced
+
+Topi introduced API tokens on `cmpf-tools.de` in December. They are not enforced yet, but his stated reason for adding them is privacy: the member lists the API returns carry Campfire usernames and display names, and he does not want those openly scrapeable. He issued one on request.
+
+A token alone would have made that worse rather than better. `ggpogo-campfire-proxy` has its URL published in a public WordPress page, so attaching the token to it unchanged would have given anyone who viewed source an authenticated relay into any club's member list. Worker v1.1.0 therefore ships the token together with three limits:
+
+- **Path allowlist.** Only `/events`, `/clubs/{CLUB_ID}/events` and `/clubs/{CLUB_ID}/stats` are forwarded. Everything else is 403.
+- **Club lock.** Array responses are parsed and rejected unless every event belongs to our club, so `/events?events={someone-elses-event}` cannot read another community's members through us. Handles both the current nested `club` object and the older flat `club_id`.
+- **Origin allowlist.** `Access-Control-Allow-Origin` is echoed only for `ggpogo.com` and `www.ggpogo.com` rather than being a wildcard, with an `OPTIONS` preflight handler added to match.
+
+The origin check is defeatable by anything that is not a browser, so the first two are the real controls. What remains open is that an anonymous caller can still read *our own* club's member names through the proxy, and no amount of Worker logic fixes that, because a public page cannot hold a secret. The fix is to keep name-bearing calls out of the browser: the nightly cron already pulls the full member list server-side, so the planned regulars panel and member search should read a host-only Firebase node rather than the proxy, and the live check-in raffle should go through a route that verifies a Firebase ID token against `/roles/hosts/{uid}`. Both are written into the Worker as a note for the next version.
+
+**Three things the verification turned up**, all recorded in `claude/campfire-tools-api-reference.md`:
+
+- Topi's API now sends CORS headers itself. A direct `fetch` from a page on `ggpogo.com` to `cmpf-tools.de` succeeds. The original reason this Worker existed is gone; it now earns its keep as the thing that holds the token and enforces the club lock.
+- The `timezone` parameter is broken upstream. `America/Los_Angeles` returns `400 Invalid timezone`, both through the proxy and on a direct call, and percent-encoding the slash does not help. `UTC` works and omitting it works. Not ours to fix; the app never sends it.
+- Measured payload sizes with full member lists: all time is 552 events and 10.5 MB, 2026 is 172 events and 5.7 MB at ~3.1 s, the last 90 days is 43 events and 1.4 MB at ~1.3 s. An all-time pull with names is not viable in a phone browser, which settles how the regulars panel has to be built.
+
+Verified from a real page on `ggpogo.com` so the CORS path was exercised too: root 403, our club events 200, our club stats 200, another club's events 403, `/members` 403, and another club's event via `/events` 403 with the club lock's own distinct message.
+
+### Part 2 — Announcements (v2.26.0)
+
+Scope and reasoning are in the changelog entry. The engineering notes worth keeping:
+
+- **`liveAnnouncement(raw, nowMs, dismissedAt)` is pure** and holds every rule about emptiness, expiry and dismissal. Keeping it out of the component is what let 42 assertions run against the behaviour without Firebase, a clock or a browser, including the `until === nowMs` boundary and the edit-brings-it-back round trip.
+- **Dismissal is identity-based, not a boolean.** The device stores the `at` of the message it dismissed. Equality with the current `at` is what hides the banner, so an edit (which moves `at`) resurfaces it for everyone. Chosen deliberately: a host editing an announcement is usually correcting a time, and the people who most need the correction are the ones who dismissed the original.
+- **Expiry needs a timer, not just a comparison.** A `setTimeout` keyed on `until` forces the re-render; without it the banner would sit there past its deadline until some unrelated state change repainted the screen. The same pattern is in the host's Quick Links tile so its "One is live" indicator goes out on time.
+- **The host's view ignores dismissal.** `liveAnnouncement(current, nowMs, 0)` on both the settings screen and the tile. A host who swiped the banner away on their own phone would otherwise believe nothing was posted.
+- **`AnnouncementCard` is presentation only**, shared by the attendee banner and the host preview, so the two cannot drift.
+- The editor prefills from the live message keyed on `at`, so the watcher firing mid-edit cannot clobber a draft.
+
+Checked visually by extracting `AnnouncementCard` and `IconBox` from the delivered file, rendering them with `react-dom/server`, and screenshotting the result: three distinct tones, the dismiss button present and absent correctly, and a long unbroken string wrapping instead of blowing out the layout.
+
+### Files touched
+
+- `workers/campfire-cors-proxy-worker.js` — v1.1.0; `CAMPFIRE_API_TOKEN` on both handlers, `rejectPath`, `wrongClub`, `corsHeaders`, `deny`, OPTIONS preflight, and a note on what is still open.
+- `event-tools/event-tools.html` — `APP_VERSION` v2.25.2 → v2.26.0; announcement constants and pure helpers; `AnnouncementCard`, `AnnouncementBanner`, `AnnouncementsSettings`, `AnnouncementQuickTile`; banner mounted in `AttendeeShell` and `AttendeeHome`; `announcements` host view in `App`; Quick Links grid regrouped to two-by-two.
+- `event-tools/firebase-database-rules.json` — new `an:current` rule.
+- `event-tools/ggpogo-event-tools-CHANGELOG.md` — v2.26.0 entry.
+- `claude/campfire-tools-api-reference.md` (project docs) — token, CORS, timezone bug, `from`/`to`, payload sizes, raffle semantics.
+- `ggpogo-event-tools-engineering-breakdown.md` — this section.

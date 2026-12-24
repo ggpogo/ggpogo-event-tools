@@ -1,24 +1,22 @@
 <!--
-  v2.25.2 - Retire Calendar Sync
-  The Calendar Sync panel is gone. It has been removed from the host tools
-  entirely, not just disabled.
-  - The sync was parked in v2.24.0 because running it would ADD DUPLICATE
-    calendar events. It has now been retired outright: the scheduled-task
-    pipeline has been maintaining the GGPoGo Events calendar on its own and
-    produces richer descriptions than the sync could.
-  - Removed: the Calendar Sync panel, its Quick Links tile, and the worker
-    URL and trigger key that used to ship in this page. Those two values
-    were readable by anyone viewing the page source, so removing them here
-    stops republishing them.
-  - The Cloudflare worker has been deleted, which is what actually retires
-    the trigger key that was already published. Its URL now returns 404.
-  - Firebase paths settings:calendarSync, calendarSync:lastRun and
-    calendarSync:runs have been dropped from the rules and the database.
-    Two of them were writable without authentication.
-  - The worker source is preserved under archive/calendar-sync-worker/ and
-    the reasoning is written up in workers/CALENDAR-SYNC-STATUS.md.
-  - Nothing else changes. The Events page calendar on the website is a
-    separate, display-only read of the public Calendar API and is untouched.
+  v2.26.0 - Announcements
+  One message from the host, shown at the top of every attendee screen.
+  - New host screen under Quick Links. Write a message, pick a tone
+    (Info / Heads up / Happening now), optionally have it hide itself
+    after 30 minutes to 4 hours, and take it down when it's done.
+  - Attendees see it on the landing page and above every tool, with a
+    dismiss button. Dismissal is per device and is keyed to the time the
+    message was posted, so editing a message brings it back for everyone
+    who had already waved it away. An edited announcement is a new one.
+  - Deliberately one message at a time. A stack of notices teaches
+    people to scroll past the one that mattered.
+  - The expiry exists because the most common announcement is about
+    something that is over in twenty minutes, and a stale "raffle
+    starting soon" sitting there all evening is worse than no banner.
+  - The host's Quick Links tile turns red and says "One is live" while a
+    message is up, and the host's own view of it ignores dismissal, so a
+    forgotten announcement cannot hide from the person who posted it.
+  - New Firebase path an:current, public read, host write. Rules updated.
 -->
 <div id="ggpogo-event-tools-root" style="min-height: 100vh; width: 100%;"></div>
 
@@ -1396,6 +1394,374 @@
   // that tool ("you're entered", "you haven't spun yet"), so it reads as
   // a nudge rather than a menu. It watches the sessions live, so a tool
   // started mid-visit shows up without a refresh.
+  // ───────────────────────────────────────────────────────────
+  // ANNOUNCEMENTS (v2.26.0)
+  //
+  // One message from the host, shown at the top of every attendee
+  // screen. Deliberately one at a time: a stack of notices teaches
+  // people to scroll past the one that mattered.
+  //
+  // Stored at an:current as { text, kind, at, until }. `at` is both the
+  // post time and the message's identity. Dismissing stores that value
+  // on the device, so editing the text (which moves `at`) brings the
+  // banner back for everyone who had already waved it away. That is
+  // deliberate: an edited announcement is a new announcement, which is
+  // exactly what a host means when they correct a time.
+  //
+  // `until` is optional and exists because the most common announcement
+  // is about something that is over in twenty minutes. A stale "raffle
+  // starting soon" sitting there all evening is worse than no banner.
+  // ───────────────────────────────────────────────────────────
+  const AN_DISMISSED_KEY = "ggpogo_an_dismissed";
+  const ANNOUNCEMENT_MAX_LEN = 240;
+
+  const ANNOUNCEMENT_KINDS = [
+    { key: "info", label: "Info", emoji: "📣" },
+    { key: "heads", label: "Heads up", emoji: "⏰" },
+    { key: "now", label: "Happening now", emoji: "🎉" },
+  ];
+
+  const ANNOUNCEMENT_EXPIRY_CHOICES = [
+    { key: "none", label: "No expiry", ms: 0 },
+    { key: "30m", label: "30 min", ms: 30 * 60 * 1000 },
+    { key: "1h", label: "1 hour", ms: 60 * 60 * 1000 },
+    { key: "2h", label: "2 hours", ms: 2 * 60 * 60 * 1000 },
+    { key: "4h", label: "4 hours", ms: 4 * 60 * 60 * 1000 },
+  ];
+
+  function announcementKind(key) {
+    const found = ANNOUNCEMENT_KINDS.find(k => k.key === key);
+    return found ? found : ANNOUNCEMENT_KINDS[0];
+  }
+
+  function announcementTone(c, key) {
+    if (key === "heads") return { tone: c.sun, deep: c.sunDeep };
+    if (key === "now") return { tone: c.grassMid, deep: c.grassDeep };
+    return { tone: c.blue, deep: c.blueDeep };
+  }
+
+  function readDismissedAnnouncement() {
+    try {
+      const raw = localStorage.getItem(AN_DISMISSED_KEY);
+      if (!raw) return 0;
+      const n = Number(raw);
+      return Number.isFinite(n) ? n : 0;
+    } catch (e) { return 0; }
+  }
+
+  function storeDismissedAnnouncement(at) {
+    try { localStorage.setItem(AN_DISMISSED_KEY, String(at)); } catch (e) {}
+  }
+
+  // Pure: decides whether there is anything to show. Kept out of the
+  // component so the empty, expired and dismissed rules can be tested
+  // without Firebase, a clock or a browser.
+  function liveAnnouncement(raw, nowMs, dismissedAt) {
+    if (!raw) return null;
+    const text = raw.text ? String(raw.text).trim() : "";
+    if (!text) return null;
+    const at = typeof raw.at === "number" ? raw.at : 0;
+    if (typeof raw.until === "number") { if (nowMs >= raw.until) return null; }
+    if (at) { if (dismissedAt === at) return null; }
+    return {
+      text, at,
+      kind: announcementKind(raw.kind).key,
+      until: typeof raw.until === "number" ? raw.until : null,
+    };
+  }
+
+  // Presentation only, so the host's preview and the attendee's banner
+  // can never drift apart.
+  function AnnouncementCard({ c, kind, text, onDismiss }) {
+    const meta = announcementKind(kind);
+    const tone = announcementTone(c, kind);
+    return (
+      <div style={{
+        background: "#fff", border: `2px solid ${tone.deep}`, borderLeftWidth: 7,
+        borderRadius: 14, padding: "9px 10px 9px 12px",
+        boxShadow: `0 3px 0 ${tone.deep}`,
+        display: "flex", alignItems: "flex-start", gap: 10,
+        fontFamily: "Fredoka, sans-serif",
+      }}>
+        <IconBox emoji={meta.emoji} bg={tone.tone + "33"} border={tone.deep} size={34} fontSize={16} />
+        <div style={{ flex: 1, minWidth: 0, textAlign: "left" }}>
+          <div style={{ fontSize: 10.5, fontWeight: 700, color: tone.deep, letterSpacing: 0.5, textTransform: "uppercase" }}>{meta.label}</div>
+          <div style={{ fontSize: 14, fontWeight: 600, color: c.ink, lineHeight: 1.35, whiteSpace: "pre-wrap", wordBreak: "break-word", marginTop: 1 }}>{text}</div>
+        </div>
+        {onDismiss ? (
+          <button onClick={onDismiss} title="Dismiss" style={{
+            background: "transparent", border: "none", cursor: "pointer", color: c.inkMute,
+            fontSize: 20, lineHeight: 1, padding: "0 2px", fontWeight: 700, flexShrink: 0,
+          }}>×</button>
+        ) : null}
+      </div>
+    );
+  }
+
+  function AnnouncementBanner({ c }) {
+    const [raw, setRaw] = useState(null);
+    const [dismissedAt, setDismissedAt] = useState(() => readDismissedAnnouncement());
+    const [nowMs, setNowMs] = useState(() => Date.now());
+
+    useEffect(() => {
+      const un = FB.watch("an:current", (val) => setRaw(val || null));
+      return un;
+    }, []);
+
+    // An expiry only means anything if something re-renders when it
+    // passes. Without this the banner sits there until some unrelated
+    // state change happens to repaint the screen.
+    const until = raw ? (typeof raw.until === "number" ? raw.until : 0) : 0;
+    useEffect(() => {
+      if (!until) return undefined;
+      const ms = until - Date.now();
+      if (ms <= 0) { setNowMs(Date.now()); return undefined; }
+      const t = setTimeout(() => setNowMs(Date.now()), ms + 250);
+      return () => clearTimeout(t);
+    }, [until]);
+
+    const an = liveAnnouncement(raw, nowMs, dismissedAt);
+    if (!an) return null;
+
+    const dismiss = () => {
+      storeDismissedAnnouncement(an.at);
+      setDismissedAt(an.at);
+    };
+
+    return (
+      <div style={{ marginBottom: 12 }}>
+        <AnnouncementCard c={c} kind={an.kind} text={an.text} onDismiss={dismiss} />
+      </div>
+    );
+  }
+
+  // Host-side editor. One announcement exists at a time, so this is a
+  // single form rather than a list: post, edit, or take it down.
+  function AnnouncementsSettings({ c, setView }) {
+    const [current, setCurrent] = useState(undefined); // undefined = still loading
+    const [text, setText] = useState("");
+    const [kind, setKind] = useState("info");
+    const [expiry, setExpiry] = useState("2h");
+    const [saving, setSaving] = useState(false);
+    const [saved, setSaved] = useState(false);
+    const [loadedFor, setLoadedFor] = useState(null);
+    const [nowMs, setNowMs] = useState(() => Date.now());
+    const { confirmState, requestConfirm, handleCancel, handleConfirm } = useConfirm();
+
+    useEffect(() => {
+      const un = FB.watch("an:current", (val) => setCurrent(val || null));
+      return un;
+    }, []);
+
+    // Prefill from whatever is live, once per message, so "fix the time
+    // in the announcement that is already up" does not mean retyping it.
+    // Keyed on `at` so the host's own draft is never clobbered mid-edit.
+    useEffect(() => {
+      if (current === undefined) return;
+      if (!current) return;
+      const stamp = typeof current.at === "number" ? current.at : 0;
+      if (loadedFor === stamp) return;
+      setText(current.text ? String(current.text) : "");
+      setKind(announcementKind(current.kind).key);
+      setLoadedFor(stamp);
+    }, [current]);
+
+    const until = current ? (typeof current.until === "number" ? current.until : 0) : 0;
+    useEffect(() => {
+      if (!until) return undefined;
+      const ms = until - Date.now();
+      if (ms <= 0) { setNowMs(Date.now()); return undefined; }
+      const t = setTimeout(() => setNowMs(Date.now()), ms + 250);
+      return () => clearTimeout(t);
+    }, [until]);
+
+    // The host sees what is live regardless of what they dismissed on
+    // this device, otherwise they could swipe a banner away and then
+    // believe nothing is posted.
+    const live = liveAnnouncement(current, nowMs, 0);
+    const trimmed = text.trim();
+    const canPost = trimmed.length > 0 ? !saving : false;
+
+    const post = async () => {
+      if (!canPost) return;
+      setSaving(true);
+      setSaved(false);
+      const choice = ANNOUNCEMENT_EXPIRY_CHOICES.find(x => x.key === expiry) || ANNOUNCEMENT_EXPIRY_CHOICES[0];
+      const at = Date.now();
+      const ok = await FB.set("an:current", {
+        text: trimmed.slice(0, ANNOUNCEMENT_MAX_LEN),
+        kind, at,
+        until: choice.ms ? at + choice.ms : null,
+      });
+      setSaving(false);
+      if (ok) {
+        setSaved(true);
+        setTimeout(() => setSaved(false), 2500);
+      }
+    };
+
+    const takeDown = () => {
+      requestConfirm("Take this announcement down for everyone?", async () => {
+        setSaving(true);
+        await FB.remove("an:current");
+        setText("");
+        setKind("info");
+        setLoadedFor(null);
+        setSaving(false);
+      });
+    };
+
+    const expiresLabel = live ? (live.until ? new Date(live.until).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : null) : null;
+
+    return (
+      <div style={{ maxWidth: 460, margin: "0 auto" }}>
+        <BackButton c={c} onClick={() => setView("home")} />
+
+        <div style={{ textAlign: "center", margin: "6px 0 16px" }}>
+          <div style={{ fontFamily: "Fredoka, sans-serif", fontWeight: 700, fontSize: 24, color: c.ink }}>Announcements</div>
+          <div style={{ fontSize: 13, color: c.inkSoft, marginTop: 2 }}>One message, shown at the top of every attendee screen.</div>
+        </div>
+
+        <Paper c={c} accent={live ? c.strawberry : c.paperEdge} style={{ marginBottom: 14 }}>
+          <div style={{ fontSize: 11, fontWeight: 700, color: c.inkMute, letterSpacing: 0.5, textTransform: "uppercase", marginBottom: 8 }}>
+            {live ? "Live right now" : "Nothing posted"}
+          </div>
+          {live ? (
+            <div>
+              <AnnouncementCard c={c} kind={live.kind} text={live.text} />
+              <div style={{ fontSize: 12, color: c.inkSoft, marginTop: 8 }}>
+                {expiresLabel ? `Hides itself at ${expiresLabel}.` : "Stays up until you take it down."}
+              </div>
+              <StickerBtn fill={c.paperDim} shadow={c.paperEdge} onClick={takeDown} disabled={saving} small
+                style={{ color: c.ink, marginTop: 10 }}>
+                Take it down
+              </StickerBtn>
+            </div>
+          ) : (
+            <div style={{ fontSize: 13, color: c.inkSoft }}>
+              Attendees see no banner at all until you post one.
+            </div>
+          )}
+        </Paper>
+
+        <Paper c={c} accent={c.blue}>
+          <div style={{ fontSize: 11, fontWeight: 700, color: c.inkMute, letterSpacing: 0.5, textTransform: "uppercase", marginBottom: 8 }}>
+            {live ? "Edit the message" : "Write a message"}
+          </div>
+
+          <textarea
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            maxLength={ANNOUNCEMENT_MAX_LEN}
+            rows={3}
+            placeholder="Raffle draw starts at 7:00 by the picnic tables"
+            style={{ width: "100%", padding: "10px 12px", fontSize: 15, fontFamily: "Fredoka, sans-serif", resize: "vertical" }}
+          />
+          <div style={{ fontSize: 11, color: c.inkMute, textAlign: "right", marginTop: 2 }}>
+            {trimmed.length} / {ANNOUNCEMENT_MAX_LEN}
+          </div>
+
+          <div style={{ fontSize: 12, fontWeight: 700, color: c.inkSoft, margin: "10px 0 6px" }}>Tone</div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            {ANNOUNCEMENT_KINDS.map(k => {
+              const picked = kind === k.key;
+              const tone = announcementTone(c, k.key);
+              return (
+                <button key={k.key} onClick={() => setKind(k.key)} style={{
+                  background: picked ? tone.tone + "33" : "#fff",
+                  border: `2px solid ${picked ? tone.deep : c.paperEdge}`,
+                  borderRadius: 999, padding: "6px 12px", cursor: "pointer",
+                  fontFamily: "Fredoka, sans-serif", fontWeight: 700, fontSize: 12.5,
+                  color: picked ? tone.deep : c.inkSoft,
+                }}>{k.emoji} {k.label}</button>
+              );
+            })}
+          </div>
+
+          <div style={{ fontSize: 12, fontWeight: 700, color: c.inkSoft, margin: "12px 0 6px" }}>Hide it after</div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            {ANNOUNCEMENT_EXPIRY_CHOICES.map(x => {
+              const picked = expiry === x.key;
+              return (
+                <button key={x.key} onClick={() => setExpiry(x.key)} style={{
+                  background: picked ? c.blue + "33" : "#fff",
+                  border: `2px solid ${picked ? c.blueDeep : c.paperEdge}`,
+                  borderRadius: 999, padding: "6px 12px", cursor: "pointer",
+                  fontFamily: "Fredoka, sans-serif", fontWeight: 700, fontSize: 12.5,
+                  color: picked ? c.blueDeep : c.inkSoft,
+                }}>{x.label}</button>
+              );
+            })}
+          </div>
+          <div style={{ fontSize: 11.5, color: c.inkMute, marginTop: 6 }}>
+            A message about something starting soon should expire. One about where the restrooms are should not.
+          </div>
+
+          {trimmed ? (
+            <div style={{ marginTop: 14 }}>
+              <div style={{ fontSize: 11, fontWeight: 700, color: c.inkMute, letterSpacing: 0.5, textTransform: "uppercase", marginBottom: 6 }}>Preview</div>
+              <AnnouncementCard c={c} kind={kind} text={trimmed} />
+            </div>
+          ) : null}
+
+          <StickerBtn fill={c.blue} shadow={c.blueDeep} onClick={post} disabled={!canPost}
+            style={{ width: "100%", marginTop: 14, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
+            {saving ? "Posting…" : (live ? "Update announcement" : "Post announcement")}
+          </StickerBtn>
+          {saved ? (
+            <div style={{ textAlign: "center", fontSize: 12.5, fontWeight: 700, color: c.grassDeep, marginTop: 8 }}>
+              Posted. Attendees see it on their next screen.
+            </div>
+          ) : null}
+          <div style={{ fontSize: 11.5, color: c.inkMute, marginTop: 8, lineHeight: 1.4 }}>
+            Posting again replaces what is up, and brings the banner back for anyone who had dismissed the previous one.
+          </div>
+        </Paper>
+
+        <ConfirmModal confirmState={confirmState} onCancel={handleCancel} onConfirm={handleConfirm} />
+      </div>
+    );
+  }
+
+  // Quick-links tile that shows whether a message is currently up, so a
+  // forgotten announcement is visible from the host's home screen.
+  function AnnouncementQuickTile({ c, setView }) {
+    const [current, setCurrent] = useState(null);
+    const [nowMs, setNowMs] = useState(() => Date.now());
+
+    useEffect(() => {
+      const un = FB.watch("an:current", (val) => setCurrent(val || null));
+      return un;
+    }, []);
+
+    const until = current ? (typeof current.until === "number" ? current.until : 0) : 0;
+    useEffect(() => {
+      if (!until) return undefined;
+      const ms = until - Date.now();
+      if (ms <= 0) { setNowMs(Date.now()); return undefined; }
+      const t = setTimeout(() => setNowMs(Date.now()), ms + 250);
+      return () => clearTimeout(t);
+    }, [until]);
+
+    const live = liveAnnouncement(current, nowMs, 0);
+    const accent = live ? c.strawberry : c.blue;
+    const accentDeep = live ? c.strawDeep : c.blueDeep;
+
+    return (
+      <div onClick={() => setView("announcements")} style={{ cursor: "pointer" }}>
+        <Paper c={c} accent={accent} style={{ padding: "14px 10px", textAlign: "center" }}>
+          <IconBox emoji="📣" bg={accent + "33"} border={accentDeep} size={36} fontSize={18} />
+          <div style={{ fontWeight: 700, fontSize: 12, color: c.ink, marginTop: 8 }}>Announcements</div>
+          {live ? (
+            <div style={{ fontSize: 10, fontWeight: 700, color: c.strawDeep, marginTop: 3, display: "flex", alignItems: "center", justifyContent: "center", gap: 4 }}>
+              <span style={{ width: 6, height: 6, borderRadius: "50%", background: c.strawberry, display: "inline-block" }} /> One is live
+            </div>
+          ) : null}
+        </Paper>
+      </div>
+    );
+  }
+
   function AttendeeShell({ c, children, currentTool }) {
     const [gwSession, setGwSession] = useState(null);
     const [gcSession, setGcSession] = useState(null);
@@ -1453,6 +1819,7 @@
 
     return (
       <div style={{ maxWidth: 420, margin: "0 auto", paddingTop: 12 }}>
+        <AnnouncementBanner c={c} />
         <div style={{ marginBottom: 10 }}>
           <button onClick={goHome} style={{
             background: "rgba(255,252,242,0.9)", border: `2px solid ${c.paperEdge}`, borderRadius: 999,
@@ -1971,6 +2338,7 @@
 
             {/* ─── Quick links ─── */}
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+              <AnnouncementQuickTile c={c} setView={setView} />
               <div onClick={() => setView("branding")} style={{ cursor: "pointer" }}>
                 <Paper c={c} accent={c.sun} style={{ padding: "14px 10px", textAlign: "center" }}>
                   <IconBox emoji="🎨" bg={c.sun + "33"} border={c.sunDeep} size={36} fontSize={18} />
@@ -1983,7 +2351,7 @@
                   <div style={{ fontWeight: 700, fontSize: 12, color: c.ink, marginTop: 8 }}>Meetup Stats</div>
                 </Paper>
               </div>
-              <div onClick={() => setView("passportsettings")} style={{ cursor: "pointer", gridColumn: "1 / -1" }}>
+              <div onClick={() => setView("passportsettings")} style={{ cursor: "pointer" }}>
                 <Paper c={c} accent={c.purple} style={{ padding: "14px 10px", textAlign: "center" }}>
                   <IconBox emoji="🏅" bg={c.purple + "33"} border={c.purpleDeep} size={36} fontSize={18} />
                   <div style={{ fontWeight: 700, fontSize: 12, color: c.ink, marginTop: 8 }}>Passport settings</div>
@@ -2646,6 +3014,8 @@
             </div>
           )}
         </div>
+
+        <AnnouncementBanner c={c} />
 
         {/* ── Who you are. Asked once, here, and never again. ── */}
         <Paper c={c} accent={hasIdentity ? c.grassMid : c.blue} style={{ padding: "18px 20px", marginBottom: 14 }}>
@@ -9789,7 +10159,7 @@
   // Bump this with every release so the live page always shows what's
   // actually deployed — no more guessing whether a paste went through,
   // or which version is live when reporting a field issue.
-  const APP_VERSION = "v2.25.2";
+  const APP_VERSION = "v2.26.0";
 
   function VersionFooter() {
     return (
@@ -10020,6 +10390,7 @@
     const showMyStuff = view === "mystuff" ? !!authUser : false;
     const showPassport = view === "passport" ? isHost : false;
     const showPassportSettings = view === "passportsettings" ? isHost : false;
+    const showAnnouncements = view === "announcements" ? isHost : false;
     const showMyPassport = view === "mypassport" ? !!authUser : false;
 
     return (
@@ -10041,6 +10412,7 @@
         {showStats ? <MeetupStatsApp c={c} setView={setView} /> : null}
         {showPassport ? <PassportApp setView={setView} c={c} /> : null}
         {showPassportSettings ? <PassportSettings c={c} setView={setView} /> : null}
+        {showAnnouncements ? <AnnouncementsSettings c={c} setView={setView} /> : null}
         {showMyPassport ? <MyPassport setView={setView} c={c} authUser={authUser} /> : null}
         <DiagnosticsPanel enabled={showDiagnostics} />
         <VersionFooter />

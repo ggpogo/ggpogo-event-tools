@@ -410,3 +410,24 @@ The `ggpogo-calendar-sync` Cloudflare Worker has now actually been deleted. `htt
 The in-file header now states the deletion plainly and drops the v2.25.0 supersession note, restoring the single-version header convention. Full supersession history stays here: v2.25.0 claimed the deletion before it happened, v2.25.1 corrected the wording while it was still pending, v2.25.2 records it as done.
 
 The Google service account the Worker authenticated with still exists in Google Cloud. Its private key lived only as a Worker secret and went with the Worker, so this is optional cleanup rather than a live exposure.
+
+### v2.26.0 — Announcements
+One message from the host, shown at the top of every attendee screen. The first of the four features picked after the December roadmap, and deliberately the smallest.
+
+**Why one at a time.** The host writes a single message rather than building a list. A stack of notices is how people learn to scroll past the one that mattered, and at a meetup the thing being announced is almost always singular: the raffle is about to start, the gacha just opened, the restrooms are over there.
+
+**The attendee side.** The banner appears on the landing page under the logo and at the top of `AttendeeShell`, which covers Code Drop, Giveaway, Gacha and Passport flows. It carries a tone (Info, Heads up, Happening now), each with its own colour and icon, so "raffle in 10 minutes" does not look like "restrooms are by the playground". There is a dismiss button.
+
+**Dismissal is keyed to the post time, not to a flag.** `an:current.at` is both when the message was posted and the message's identity. Dismissing writes that value to `ggpogo_an_dismissed` on the device, and the banner hides only while the two match. Editing a message moves `at`, which brings it back for everyone who had already waved it away. That is the intended behaviour rather than a side effect: when a host edits an announcement they are almost always correcting a time, and the people who most need to see the correction are exactly the ones who dismissed the original.
+
+**Expiry.** Optional, from 30 minutes to 4 hours, or none. It exists because the most common announcement is about something that is over in twenty minutes, and a stale "raffle starting soon" sitting there all evening is worse than no banner. A `setTimeout` keyed on `until` forces a re-render when the deadline passes, since otherwise the banner would sit there until some unrelated state change happened to repaint the screen.
+
+**The host side.** A new screen under Quick Links: a textarea capped at 240 characters, the three tones, the expiry choices, a live preview, and Post / Update / Take it down. Taking one down goes through `useConfirm`. The editor prefills from whatever is live, keyed on `at` so a draft is never clobbered mid-edit by the watcher firing.
+
+The Quick Links tile turns red and reads "One is live" while a message is up. The host's own view of the announcement deliberately ignores dismissal, because a host who swiped the banner away on their own phone would otherwise believe nothing was posted. Adding a fourth tile also let Passport settings drop its `gridColumn: "1 / -1"` and sit in a normal two-by-two grid.
+
+**Shared rendering.** `AnnouncementCard` is presentation only and is used by both the attendee banner and the host's preview, so the two cannot drift apart. `liveAnnouncement` is pure and holds every rule about emptiness, expiry and dismissal, which is what let the behaviour be tested without Firebase, a clock or a browser.
+
+**Firebase rules change — yes.** New node `an:current`, public read, `auth != null` write. Nothing else touched.
+
+Verified: no raw `&&`, no raw `@` in strings, no native `confirm()`, Babel still pinned at 7.29.7, a real `@babel/preset-react` transform of the extracted script block succeeds and its output parses, and 42 assertions against the announcement logic extracted from the delivered file all pass, covering emptiness, trimming, expiry boundaries including `until` exactly equal to now, dismissal identity, the edit-brings-it-back round trip, unknown and missing tones, and localStorage being unavailable or holding garbage.
