@@ -540,3 +540,28 @@ The host-only Regulars screen was three stacked lists under a name that describe
 **No Firebase rules change and no new paths.** It reads `stats:settings` and `stats:cache` exactly as before, and writes nothing.
 
 Verified: no raw `&&`, no raw `@` in strings, no native `confirm()`, Babel still pinned at 7.29.7, a real `@babel/preset-react` transform of the extracted script block succeeds and its output parses, and 91 assertions against logic extracted from the delivered file all pass. Those cover every bin boundary, first-timer accounting across event order and re-appearances, RSVPs that never checked in, duplicate member ids in one payload, the unknown-history fix in all three of its states, axis rounding, bar geometry including the surface gap and zero-height segments, path generation never producing NaN, every roster filter and its sort, CSV shape, and report escaping. Beyond that the whole section was rendered in a real browser against a dataset shaped like the live 90 day pull: no console errors, no overflow, the scroller landing at the newest event, hover and tap both returning the right numbers, all four filters and both exports working, and the report proved in a live DOM to contain no scripts, no image elements and no event handlers even when fed a trainer name built to inject one.
+
+---
+
+### v2.32.0 — Reports you can aim at an audience
+The v2.31.0 report was built for one reader, the host, and listed every trainer by name. That is the wrong document to hand a parks employee or a council office: it shares the community's names with someone who has no reason to hold them, and buries the only thing that audience cares about, which is how many residents the group brings out and whether it is growing.
+
+**Two presets, each a starting point rather than a mode.** *Community report* carries the headline, totals, who comes back, both charts and the busiest event, and no names anywhere. *Internal roster* is the v2.31.0 report, names included. Picking one sets the tick boxes; every tick after that belongs to the host, so a community report with the roster switched back on is allowed, and says so.
+
+**Sections**, each independently on or off: headline number, totals, who comes back, check-ins per event, how often people come, busiest event, roster table. Only the roster puts a person's name in the document. That is decided in one function, `reportHasNames`, and the footer states which way it fell: either "Contains Campfire display names" or "No individual names appear in this report". A banner above the button says the same thing before anything is generated, driven by the ticks rather than by which preset is highlighted.
+
+**Who comes back** is new prose, not a chart: how many turned up for the first time against how many had been before, how many came back at least once more, and how many attended five or more events. The first-timer figure is read off the per-event series rather than recounted, so the sentence and the green in the chart can never disagree. When the history is unknown the claim is left out entirely rather than guessed.
+
+**Busiest event** is new: the best-attended event in the window, by name and date. An event name is not a person's name, so it survives into the community report.
+
+**An optional "who it's for" line** prints under the title, for "Prepared for Garden Grove Parks and Recreation" and the like.
+
+**Choices are remembered per device**, in local storage. No new Firebase path, no rules change, and nothing shared between hosts, because these are one person's layout preferences rather than state. Storage that is corrupt, refused, or carrying an unknown section key falls back to the preset defaults instead of breaking the screen.
+
+**New 12 month window**, because a conversation with a city is an annual one. Around 170 events and several megabytes, roughly three seconds on a desktop and worse on a phone, so it is labelled as the slow one and 90 days stays the default.
+
+**Download CSV** stays in the roster card, still follows the filter, still uncapped.
+
+**No Firebase rules change and no new paths.**
+
+Verified: the usual sanitizer checks, a real `@babel/preset-react` transform that parses, and 137 assertions against logic extracted from the delivered file. The privacy property is tested by brute force rather than by inspection: every one of the 63 possible section combinations that excludes the roster is generated and searched for trainer names, and all 63 are clean. Beyond that, the builder was driven in a real browser: ticking the roster flips the banner and unticking flips it back, preferences survive a reload, corrupt and tampered storage fall back cleanly, and the generated community report was proved in a live DOM to contain no table cells, no trainer names, no scripts and no event handlers.

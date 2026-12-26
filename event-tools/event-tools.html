@@ -1,30 +1,25 @@
 <!--
-  v2.31.0 - Regulars becomes Trainer stats
-  The host-only Regulars screen is now a statistical view of Campfire
-  check-ins rather than three stacked lists.
-  - Renamed Trainer stats. Same on-demand pull, same 30/90/180 day
-    windows, same privacy: names live in memory and are never written
-    to the database.
-  - New chart, check-ins per event. One column per event oldest to
-    newest, split into returning trainers and people here for the first
-    time. Scrolls rather than bucketing, so a six month window still
-    shows every event. Tap a column for its numbers.
-  - New chart, how often people come. Trainers binned by visit count
-    (once, twice, 3-4, 5-9, 10+), which is the shape of the community
-    rather than a leaderboard.
-  - The three lists are now filters on one roster: Most check-ins,
-    First time here, Gone quiet, A to Z. Plus the existing lookup.
-  - Exports. Download CSV writes whatever the filter shows, uncapped.
-    Printable report opens a clean page with the totals, both charts
-    and the current list, to save as a PDF from the print dialog. Both
-    contain trainer names, which the screen says next to the buttons.
-  - Avg check-ins per event added to the totals row.
-  - Chart colours are the deep brand pair, which clears 3:1 contrast on
-    paper and separates under every form of colour blindness; the
-    lighter pair failed contrast. Legends, a 2px gap between stacked
-    segments and the CSV mean nothing is told by hue alone.
-  - No Firebase rules change and no new paths. Reads stats:settings and
-    stats:cache exactly as before.
+  v2.32.0 - Reports you can aim at an audience
+  Trainer stats can now produce a report with no names in it, for the
+  city, a park, or a sponsor, alongside the roster report for yourself.
+  - Two presets. "Community report" carries the headline, totals, who
+    comes back, both charts and the busiest event, and no names
+    anywhere. "Internal roster" is the old report, names included.
+  - A preset is a starting point, not a mode. Every section is a tick
+    box and the ticks are yours after that; a banner states which way
+    it currently falls, driven by the ticks rather than the preset.
+  - Sections: headline number, totals, who comes back, check-ins per
+    event, how often people come, busiest event, roster table. Only the
+    roster puts a person's name in the document.
+  - Optional "who it's for" line printed under the title.
+  - New "Who comes back" section: first-timers against returning, how
+    many came back at least once more, how many attended five or more.
+  - New "Busiest event" section: best-attended event in the window.
+  - Choices are remembered on the device, in local storage. No new
+    Firebase path and no rules change.
+  - New 12 month window, for annual conversations. Around 170 events
+    and several megabytes, so it is marked slow; 90 days stays default.
+  - Download CSV stays in the roster card and still follows the filter.
 -->
 <div id="ggpogo-event-tools-root" style="min-height: 100vh; width: 100%;"></div>
 
@@ -2804,10 +2799,16 @@
   // The CSV export is uncapped, which is the right escape hatch.
   const REGULARS_LIST_MAX = 100;
 
+  // 12 months is here because a conversation with the city or the park
+  // is an annual one. It is also the only window that hurts: measured
+  // at roughly 172 events and 5.7 MB, about 3 seconds on a desktop and
+  // noticeably worse on a phone, so it is marked slow and is not the
+  // default.
   const REGULARS_WINDOWS = [
     { key: "30", label: "30 days", days: 30 },
     { key: "90", label: "90 days", days: 90 },
     { key: "180", label: "6 months", days: 180 },
+    { key: "365", label: "12 months", days: 365, slow: true },
   ];
 
   // Ordered bins for the "how often people come" distribution. Ordered,
@@ -2820,6 +2821,80 @@
     { key: "b4", label: "5 to 9", min: 5, max: 9 },
     { key: "b5", label: "10 or more", min: 10, max: Infinity },
   ];
+
+  // ── Printable reports ──────────────────────────────────────
+  //
+  // There are two audiences and they want opposite documents. A parks
+  // employee or a council office wants to know how many residents the
+  // group brings out and whether it is growing, and has no business
+  // holding a list of trainer names. The host wants exactly that list.
+  // So the report is assembled from sections rather than fixed, with a
+  // preset for each audience and the choice remembered per device.
+  //
+  // "roster" is the only section that puts a person's name in the
+  // document. Leave it out and the report carries none: the charts
+  // plot counts, dates and event names only. reportHasNames is the one
+  // place that is decided, and the footer says which way it went.
+  const REPORT_SECTIONS = [
+    { key: "headline", label: "Headline number", blurb: "Total check-ins, set large at the top." },
+    { key: "totals", label: "Totals", blurb: "Trainers, check-ins, events, average per event." },
+    { key: "growth", label: "Who comes back", blurb: "First-timers against returning trainers, and how many are regulars." },
+    { key: "perEvent", label: "Check-ins per event", blurb: "One column per event across the window." },
+    { key: "frequency", label: "How often people come", blurb: "Trainers grouped by how many events they attended." },
+    { key: "busiest", label: "Busiest event", blurb: "The single best-attended event in the window." },
+    { key: "roster", label: "Roster table", blurb: "Every row the filter above shows, WITH trainer names." },
+  ];
+
+  const REPORT_PRESETS = [
+    {
+      key: "community",
+      label: "Community report",
+      blurb: "For people outside the group: the city, a park, a sponsor. No names anywhere.",
+      title: "Garden Grove PoGo, community report",
+      sections: ["headline", "totals", "growth", "perEvent", "frequency", "busiest"],
+    },
+    {
+      key: "internal",
+      label: "Internal roster",
+      blurb: "For you. Everything, including who came and how often.",
+      title: "Garden Grove PoGo, trainer stats",
+      sections: ["totals", "perEvent", "frequency", "roster"],
+    },
+  ];
+
+  const REPORT_PREFS_KEY = "ggpogo_report_prefs";
+
+  function reportHasNames(sections) {
+    return (sections || []).indexOf("roster") >= 0;
+  }
+
+  // Per device, not per database. These are a host's layout choices,
+  // not shared state, so localStorage saves a Firebase path and a
+  // rules change for nothing. A browser that refuses storage just gets
+  // the preset defaults every time.
+  function loadReportPrefs() {
+    try {
+      const raw = window.localStorage.getItem(REPORT_PREFS_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed) return null;
+      if (!Array.isArray(parsed.sections)) return null;
+      const valid = parsed.sections.filter(k => REPORT_SECTIONS.some(s => s.key === k));
+      return {
+        preset: parsed.preset ? String(parsed.preset) : "community",
+        sections: valid,
+        subtitle: parsed.subtitle ? String(parsed.subtitle) : "",
+      };
+    } catch (err) {
+      return null;
+    }
+  }
+
+  function saveReportPrefs(prefs) {
+    try {
+      window.localStorage.setItem(REPORT_PREFS_KEY, JSON.stringify(prefs));
+    } catch (err) { /* storage refused; the session still works */ }
+  }
 
   const ROSTER_FILTERS = [
     { key: "top", label: "Most check-ins" },
@@ -3332,6 +3407,46 @@
     return out;
   }
 
+  // Pure: the figures the "Who comes back" and "Busiest event"
+  // sections need. Kept apart from the report builder so it can be
+  // asserted against directly.
+  //
+  // firstTimers comes from the per-event series rather than being
+  // recounted, so the number in the prose and the green in the chart
+  // are the same number. It is null when the history is unknown, and
+  // the report then leaves the claim out rather than guessing.
+  function reportSummary(data, series) {
+    let firstTimers = 0;
+    let known = false;
+    for (const s of series || []) {
+      if (s.split) {
+        known = true;
+        firstTimers += s.fresh;
+      }
+    }
+    const total = data ? data.uniqueAttendees : 0;
+    let regulars = 0;
+    let returners = 0;
+    for (const a of (data ? data.attendees : []) || []) {
+      if (a.count >= 5) regulars++;
+      if (a.count >= 2) returners++;
+    }
+    let busiest = null;
+    for (const s of series || []) {
+      if (!busiest) { busiest = s; continue; }
+      if (s.total > busiest.total) busiest = s;
+    }
+    return {
+      firstTimers: known ? firstTimers : null,
+      returning: known ? Math.max(0, total - firstTimers) : null,
+      regulars,
+      returners,
+      returnRate: total > 0 ? Math.round((returners / total) * 100) : 0,
+      perEvent: data ? (data.eventCount > 0 ? Math.round(data.checkInTotal / data.eventCount) : 0) : 0,
+      busiest,
+    };
+  }
+
   // Escape text headed for the printable report, which is assembled as
   // an HTML string rather than through React.
   function escapeReportText(s) {
@@ -3388,9 +3503,13 @@
     return `<svg width="${vbW}" viewBox="0 0 ${vbW} ${geom.height}" style="max-width:100%;height:auto" preserveAspectRatio="xMinYMin meet">${parts.join("")}</svg>`;
   }
 
-  // Build the whole printable report. Static HTML with no scripts and
-  // no external requests, so it renders identically offline and the
-  // browser's own "Save as PDF" is the export.
+  // Build the printable report from the chosen sections. Static HTML
+  // with no scripts and no external requests, so it renders the same
+  // offline and the browser's own "Save as PDF" is the export.
+  //
+  // Every section is optional. Which ones are present decides whether
+  // the document carries a single person's name, so that is checked
+  // once, here, and stated in the footer either way.
   function buildTrainerReport(opts) {
     const c = opts.c;
     const data = opts.data;
@@ -3398,38 +3517,33 @@
     const series = opts.series;
     const rows = opts.rows;
     const filterLabel = opts.filterLabel;
+    const sections = opts.sections || [];
+    const has = k => sections.indexOf(k) >= 0;
+    const named = reportHasNames(sections);
+    const sum = reportSummary(data, series);
     const split = series.length > 0 ? series[0].split : false;
     const generated = new Date(data.fetchedAt).toLocaleString();
-    const perEvent = data.eventCount > 0 ? Math.round(data.checkInTotal / data.eventCount) : 0;
-
-    const tableRows = rows.map(r => {
-      const cells = [
-        escapeReportText(regularsDisplayName(r)),
-        escapeReportText(r.username || ""),
-        String(r.count),
-        regularsIsoDate(r.firstAt),
-        regularsIsoDate(r.lastAt),
-      ];
-      return `<tr><td>${cells[0]}</td><td class="mute">${cells[1]}</td><td class="num">${cells[2]}</td><td class="num">${cells[3]}</td><td class="num">${cells[4]}</td></tr>`;
-    }).join("");
-
-    const legend = split
-      ? `<div class="legend"><span><i style="background:${c.blueDeep}"></i>Returning</span><span><i style="background:${c.grassDeep}"></i>First time here</span></div>`
-      : `<div class="note">Totals only. The first-timer split needs the nightly stats cache.</div>`;
+    const title = opts.title ? String(opts.title) : "Garden Grove PoGo, trainer stats";
+    const subtitle = opts.subtitle ? String(opts.subtitle) : "";
+    const windowLabel = data.days === 365 ? "last 12 months" : `last ${data.days} days`;
 
     const css = [
       "*{box-sizing:border-box}",
       `body{margin:0;padding:28px 30px;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:${c.ink};background:#fff}`,
       "h1{font-size:22px;margin:0 0 2px}",
-      `.sub{font-size:12.5px;color:${c.inkSoft};margin-bottom:20px}`,
+      `.sub{font-size:12.5px;color:${c.inkSoft};margin-bottom:4px}`,
+      `.forwhom{font-size:13px;color:${c.ink};font-weight:700;margin-bottom:18px}`,
       "section{margin-bottom:22px;page-break-inside:avoid}",
       `h2{font-size:11px;letter-spacing:.5px;text-transform:uppercase;color:${c.inkMute};margin:0 0 8px}`,
+      `.hero{font-size:52px;font-weight:700;line-height:1;letter-spacing:-1px;color:${c.blueDeep}}`,
+      `.heroSub{font-size:13.5px;color:${c.inkSoft};margin-top:6px}`,
       "ul.kpi{list-style:none;display:flex;gap:26px;padding:0;margin:0;flex-wrap:wrap}",
       "ul.kpi b{display:block;font-size:24px;line-height:1.1}",
       `ul.kpi span{font-size:11.5px;color:${c.inkMute}}`,
+      "p.lede{font-size:13.5px;line-height:1.6;margin:0}",
       "table{border-collapse:collapse;width:100%;font-size:12px}",
       `th{text-align:left;font-size:10.5px;letter-spacing:.4px;text-transform:uppercase;color:${c.inkMute};border-bottom:1px solid ${c.paperEdge};padding:5px 6px}`,
-      `td{padding:5px 6px;border-bottom:1px solid #F2EDE0}`,
+      "td{padding:5px 6px;border-bottom:1px solid #F2EDE0}",
       "td.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}",
       `td.mute{color:${c.inkMute}}`,
       "tr{page-break-inside:avoid}",
@@ -3440,38 +3554,106 @@
       `.foot{font-size:10.5px;color:${c.inkMute};border-top:1px solid ${c.paperEdge};padding-top:10px;margin-top:8px}`,
       "\u0040page{margin:14mm}",
       "\u0040media print{.noprint{display:none}}",
-      `.noprint{position:fixed;top:12px;right:12px;background:${c.blueDeep};color:#fff;border-radius:8px;padding:9px 14px;font-size:12.5px;font-weight:700}`,
+      // In normal flow, not fixed. Fixed overlapped the title on a
+      // narrow window, and this is hidden in print either way.
+      ".noprintRow{text-align:right;margin-bottom:10px}",
+      `.noprint{display:inline-block;background:${c.blueDeep};color:#fff;border-radius:8px;padding:8px 13px;font-size:12.5px;font-weight:700}`,
     ].join("");
 
-    return [
+    const out = [
       "<!DOCTYPE html><html><head><meta charset=\"utf-8\">",
-      `<title>Trainer stats, last ${data.days} days</title>`,
+      `<title>${escapeReportText(title)}</title>`,
       `<style>${css}</style></head><body>`,
       // A hint, not a button. The print dialog is raised from the
       // opener; if a content policy stops that, the keyboard shortcut
       // always works, and a static hint needs no inline handler.
-      "<div class=\"noprint\">Ctrl+P / Cmd+P to save as PDF</div>",
-      "<h1>Garden Grove PoGo, trainer stats</h1>",
-      `<div class="sub">Campfire check-ins, last ${data.days} days. Pulled ${escapeReportText(generated)}.</div>`,
-      "<section><h2>Totals</h2><ul class=\"kpi\">",
-      `<li><b>${data.uniqueAttendees}</b><span>trainers</span></li>`,
-      `<li><b>${data.checkInTotal}</b><span>check-ins</span></li>`,
-      `<li><b>${data.eventCount}</b><span>events</span></li>`,
-      `<li><b>${perEvent}</b><span>avg per event</span></li>`,
-      "</ul></section>",
-      `<section><h2>Check-ins per event</h2>${eventChartSvgMarkup(series, c.blueDeep, c.grassDeep, c.inkMute, c.paperEdge)}${legend}</section>`,
-      `<section><h2>How often people come</h2>${binsChartSvgMarkup(bins, c.blueDeep, c.ink, c.inkSoft)}</section>`,
-      `<section><h2>${escapeReportText(filterLabel)} (${rows.length})</h2>`,
-      "<table><thead><tr><th>Name</th><th>Username</th><th class=\"num\">Check-ins</th><th class=\"num\">First</th><th class=\"num\">Last</th></tr></thead>",
-      `<tbody>${tableRows}</tbody></table></section>`,
-      "<div class=\"foot\">Contains Campfire display names. Generated from a live pull; nothing here is stored in the event tools database.</div>",
-      "</body></html>",
-    ].join("");
+      "<div class=\"noprintRow\"><span class=\"noprint\">Ctrl+P / Cmd+P to save as PDF</span></div>",
+      `<h1>${escapeReportText(title)}</h1>`,
+      `<div class="sub">Campfire check-ins, ${windowLabel}. Pulled ${escapeReportText(generated)}.</div>`,
+    ];
+    if (subtitle) out.push(`<div class="forwhom">${escapeReportText(subtitle)}</div>`);
+
+    if (has("headline")) {
+      out.push(
+        "<section>",
+        `<div class="hero">${data.checkInTotal.toLocaleString()}</div>`,
+        `<div class="heroSub">check-ins across ${data.eventCount} community events, by ${data.uniqueAttendees.toLocaleString()} different people.</div>`,
+        "</section>"
+      );
+    }
+
+    if (has("totals")) {
+      out.push(
+        "<section><h2>Totals</h2><ul class=\"kpi\">",
+        `<li><b>${data.uniqueAttendees.toLocaleString()}</b><span>people</span></li>`,
+        `<li><b>${data.checkInTotal.toLocaleString()}</b><span>check-ins</span></li>`,
+        `<li><b>${data.eventCount}</b><span>events</span></li>`,
+        `<li><b>${sum.perEvent}</b><span>avg per event</span></li>`,
+        "</ul></section>"
+      );
+    }
+
+    if (has("growth")) {
+      const lines = [];
+      if (sum.firstTimers !== null) {
+        lines.push(`<b>${sum.firstTimers.toLocaleString()}</b> of those people turned up for the very first time in this period, and <b>${sum.returning.toLocaleString()}</b> had been before.`);
+      }
+      lines.push(`<b>${sum.returners.toLocaleString()}</b> came back at least once more after their first visit, which is ${sum.returnRate}% of everyone who showed up.`);
+      lines.push(`<b>${sum.regulars.toLocaleString()}</b> attended five or more events.`);
+      out.push(`<section><h2>Who comes back</h2><p class="lede">${lines.join(" ")}</p></section>`);
+    }
+
+    if (has("perEvent")) {
+      const legend = split
+        ? `<div class="legend"><span><i style="background:${c.blueDeep}"></i>Been before</span><span><i style="background:${c.grassDeep}"></i>First time here</span></div>`
+        : "<div class=\"note\">Totals only. The first-timer split needs the nightly stats cache.</div>";
+      out.push(`<section><h2>Check-ins per event</h2>${eventChartSvgMarkup(series, c.blueDeep, c.grassDeep, c.inkMute, c.paperEdge)}${legend}</section>`);
+    }
+
+    if (has("frequency")) {
+      out.push(`<section><h2>How often people come</h2>${binsChartSvgMarkup(bins, c.blueDeep, c.ink, c.inkSoft)}</section>`);
+    }
+
+    if (has("busiest")) {
+      if (sum.busiest) {
+        const b = sum.busiest;
+        const when = b.at ? new Date(b.at).toLocaleDateString([], { year: "numeric", month: "long", day: "numeric" }) : "";
+        out.push(
+          "<section><h2>Busiest event</h2>",
+          `<p class="lede"><b>${escapeReportText(b.name || "Unnamed event")}</b>${when ? ` on ${escapeReportText(when)}` : ""} drew <b>${b.total.toLocaleString()}</b> check-ins.</p>`,
+          "</section>"
+        );
+      }
+    }
+
+    if (has("roster")) {
+      const tableRows = rows.map(r => {
+        const cells = [
+          escapeReportText(regularsDisplayName(r)),
+          escapeReportText(r.username || ""),
+          String(r.count),
+          regularsIsoDate(r.firstAt),
+          regularsIsoDate(r.lastAt),
+        ];
+        return `<tr><td>${cells[0]}</td><td class="mute">${cells[1]}</td><td class="num">${cells[2]}</td><td class="num">${cells[3]}</td><td class="num">${cells[4]}</td></tr>`;
+      }).join("");
+      out.push(
+        `<section><h2>${escapeReportText(filterLabel)} (${rows.length})</h2>`,
+        "<table><thead><tr><th>Name</th><th>Username</th><th class=\"num\">Check-ins</th><th class=\"num\">First</th><th class=\"num\">Last</th></tr></thead>",
+        `<tbody>${tableRows}</tbody></table></section>`
+      );
+    }
+
+    out.push(
+      `<div class="foot">${named
+        ? "Contains Campfire display names. Generated from a live pull; nothing here is stored in the event tools database."
+        : "No individual names appear in this report. Generated from a live pull of Campfire check-in counts; nothing here is stored in the event tools database."
+      }</div>`,
+      "</body></html>"
+    );
+    return out.join("");
   }
 
-  // Open the report in its own window and raise the print dialog. The
-  // window is left open afterwards so it can be printed again or saved
-  // under a different name.
   function openTrainerReport(html) {
     const w = window.open("", "_blank");
     if (!w) return false;
@@ -3484,6 +3666,109 @@
     return true;
   }
 
+  // Picks the audience, then the sections. The preset is a starting
+  // point rather than a mode: switching it replaces the ticks, and
+  // every tick after that is the host's. The warning line is driven by
+  // the ticks, never by which preset is highlighted, so a community
+  // report with the roster switched back on still says so.
+  function ReportBuilder({ c, prefs, setPrefs, onOpen, disabled, note, filterLabel, rowCount }) {
+    const named = reportHasNames(prefs.sections);
+    const toggle = (key) => {
+      const on = prefs.sections.indexOf(key) >= 0;
+      const next = on
+        ? prefs.sections.filter(k => k !== key)
+        : REPORT_SECTIONS.filter(s => {
+            if (s.key === key) return true;
+            return prefs.sections.indexOf(s.key) >= 0;
+          }).map(s => s.key);
+      setPrefs({ ...prefs, sections: next });
+    };
+    const applyPreset = (p) => {
+      setPrefs({ ...prefs, preset: p.key, sections: p.sections.slice() });
+    };
+    const activePreset = REPORT_PRESETS.find(p => p.key === prefs.preset) || REPORT_PRESETS[0];
+
+    return (
+      <div>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 6 }}>
+          {REPORT_PRESETS.map(p => {
+            const picked = prefs.preset === p.key;
+            return (
+              <button key={p.key} onClick={() => applyPreset(p)} style={{
+                background: picked ? c.purple + "33" : "#fff",
+                border: `2px solid ${picked ? c.purpleDeep : c.paperEdge}`,
+                borderRadius: 999, padding: "5px 11px", cursor: "pointer",
+                fontFamily: "Fredoka, sans-serif", fontWeight: 700, fontSize: 12,
+                color: picked ? c.purpleDeep : c.inkSoft,
+              }}>{p.label}</button>
+            );
+          })}
+        </div>
+        <div style={{ fontSize: 11.5, color: c.inkMute, marginBottom: 10, lineHeight: 1.4 }}>
+          {activePreset.blurb}
+        </div>
+
+        <div style={{ fontSize: 11, fontWeight: 700, color: c.inkMute, letterSpacing: 0.5, textTransform: "uppercase", marginBottom: 6 }}>
+          What goes in it
+        </div>
+        {REPORT_SECTIONS.map(s => {
+          const on = prefs.sections.indexOf(s.key) >= 0;
+          return (
+            <label key={s.key} style={{
+              display: "flex", alignItems: "flex-start", gap: 9, padding: "7px 0",
+              borderBottom: `1px dashed ${c.paperEdge}`, cursor: "pointer",
+            }}>
+              <input type="checkbox" checked={on} onChange={() => toggle(s.key)}
+                style={{ marginTop: 2, width: 17, height: 17, flexShrink: 0, accentColor: c.purpleDeep, cursor: "pointer" }} />
+              <span style={{ flex: 1, minWidth: 0 }}>
+                <span style={{ display: "block", fontSize: 13.5, fontWeight: 700, color: c.ink }}>
+                  {s.label}
+                  {s.key === "roster" ? (
+                    <span style={{ fontSize: 11, fontWeight: 700, color: c.strawDeep, marginLeft: 6 }}>names</span>
+                  ) : null}
+                </span>
+                <span style={{ display: "block", fontSize: 11.5, color: c.inkMute, lineHeight: 1.4 }}>
+                  {s.key === "roster" ? `${s.blurb} Currently ${filterLabel.toLowerCase()}, ${rowCount} rows.` : s.blurb}
+                </span>
+              </span>
+            </label>
+          );
+        })}
+
+        <div style={{ fontSize: 11, fontWeight: 700, color: c.inkMute, letterSpacing: 0.5, textTransform: "uppercase", margin: "12px 0 6px" }}>
+          Who it's for (optional)
+        </div>
+        <input
+          value={prefs.subtitle}
+          onChange={(e) => setPrefs({ ...prefs, subtitle: e.target.value })}
+          placeholder="Prepared for Garden Grove Parks and Recreation"
+          style={{ width: "100%" }}
+        />
+
+        <div style={{
+          marginTop: 12, padding: "9px 11px", borderRadius: 10,
+          background: named ? c.strawberry + "22" : c.grassMid + "22",
+          border: `2px solid ${named ? c.strawDeep : c.grassDeep}`,
+        }}>
+          <div style={{ fontSize: 12.5, fontWeight: 700, color: named ? c.strawDeep : c.grassDeep, lineHeight: 1.45 }}>
+            {named
+              ? "This report lists trainer names. Keep it inside the community."
+              : "No names in this report. Safe to hand to the city, a park, or a sponsor."}
+          </div>
+        </div>
+
+        <StickerBtn fill={c.purple} shadow={c.purpleDeep} onClick={onOpen}
+          disabled={disabled}
+          style={{ width: "100%", marginTop: 12, display: "inline-flex", alignItems: "center", justifyContent: "center" }}>
+          Open the report
+        </StickerBtn>
+        <div style={{ fontSize: 11.5, color: c.inkMute, marginTop: 8, lineHeight: 1.4 }}>
+          {note ? note : "Opens in a new tab. Save it as a PDF from your browser's print dialog. Your choices here are remembered on this device."}
+        </div>
+      </div>
+    );
+  }
+
   function RegularsApp({ c, setView }) {
     const [windowKey, setWindowKey] = useState("90");
     const [loading, setLoading] = useState(false);
@@ -3494,6 +3779,13 @@
     const [settings, setSettings] = useState(null);
     const [filterKey, setFilterKey] = useState("top");
     const [exportNote, setExportNote] = useState("");
+    const [reportNote, setReportNote] = useState("");
+    const [prefs, setPrefsRaw] = useState(() => {
+      const saved = loadReportPrefs();
+      if (saved) return saved;
+      const p = REPORT_PRESETS[0];
+      return { preset: p.key, sections: p.sections.slice(), subtitle: "" };
+    });
 
     useEffect(() => {
       (async () => {
@@ -3501,6 +3793,12 @@
         setSettings(s || {});
       })();
     }, []);
+
+    const setPrefs = (next) => {
+      setPrefsRaw(next);
+      saveReportPrefs(next);
+      setReportNote("");
+    };
 
     const clubId = settings ? (settings.clubId ? settings.clubId : REGULARS_CLUB_ID_FALLBACK) : "";
     const proxyBase = settings
@@ -3581,16 +3879,29 @@
 
     const exportReport = () => {
       if (!data) return;
-      const html = buildTrainerReport({ c, data, bins, series, rows: shownRows.slice(0, 400), filterLabel });
-      const ok = openTrainerReport(html);
-      if (!ok) {
-        setExportNote("The report window was blocked. Allow pop-ups for ggpogo.com and try again.");
+      if (prefs.sections.length === 0) {
+        setReportNote("Tick at least one section first, otherwise the report is a title and nothing else.");
         return;
       }
-      setExportNote(
-        shownRows.length > 400
+      const activePreset = REPORT_PRESETS.find(p => p.key === prefs.preset) || REPORT_PRESETS[0];
+      const html = buildTrainerReport({
+        c, data, bins, series,
+        rows: shownRows.slice(0, 400),
+        filterLabel,
+        sections: prefs.sections,
+        title: activePreset.title,
+        subtitle: prefs.subtitle,
+      });
+      const ok = openTrainerReport(html);
+      if (!ok) {
+        setReportNote("The report window was blocked. Allow pop-ups for ggpogo.com and try again.");
+        return;
+      }
+      const capped = reportHasNames(prefs.sections) ? shownRows.length > 400 : false;
+      setReportNote(
+        capped
           ? "Report opened. Its table shows the first 400 of the current filter; the CSV has everyone."
-          : "Report opened. Use your browser's print dialog to save it as a PDF."
+          : "Report opened. Save it as a PDF from your browser's print dialog."
       );
     };
 
@@ -3621,6 +3932,11 @@
               );
             })}
           </div>
+          {windowKey === "365" ? (
+            <div style={{ fontSize: 11.5, color: c.inkSoft, marginTop: 8, lineHeight: 1.4 }}>
+              A full year is around 170 events and several megabytes. Give it a few seconds, and prefer a laptop over a phone.
+            </div>
+          ) : null}
           <StickerBtn fill={c.blue} shadow={c.blueDeep} onClick={pull} disabled={loading}
             style={{ width: "100%", marginTop: 12, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
             {loading ? "Pulling…" : "Pull the numbers"}
@@ -3714,19 +4030,31 @@
                 </div>
               ) : null}
 
-              <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
+              <div style={{ marginTop: 12 }}>
                 <StickerBtn small fill={c.sun} shadow={c.sunDeep} onClick={exportCsv} disabled={shownRows.length === 0}>
                   Download CSV
-                </StickerBtn>
-                <StickerBtn small fill={c.purple} shadow={c.purpleDeep} onClick={exportReport} disabled={shownRows.length === 0}>
-                  Printable report
                 </StickerBtn>
               </div>
               <div style={{ fontSize: 11.5, color: c.inkMute, marginTop: 8, lineHeight: 1.4 }}>
                 {exportNote
                   ? exportNote
-                  : "Both exports follow the filter above and include trainer names. The report opens in a new tab; save it as a PDF from your browser's print dialog."}
+                  : "Writes whatever this filter is showing, uncapped, with trainer names in it."}
               </div>
+            </Paper>
+
+            <Paper c={c} accent={c.purple} style={{ marginBottom: 14 }}>
+              <div style={{ fontSize: 11, fontWeight: 700, color: c.inkMute, letterSpacing: 0.5, textTransform: "uppercase", marginBottom: 8 }}>
+                Printable report
+              </div>
+              <ReportBuilder
+                c={c}
+                prefs={prefs}
+                setPrefs={setPrefs}
+                onOpen={exportReport}
+                disabled={!data}
+                note={reportNote}
+                filterLabel={filterLabel}
+                rowCount={Math.min(shownRows.length, 400)} />
             </Paper>
 
             <Paper c={c} accent={c.purple}>
@@ -12525,7 +12853,7 @@
   // Bump this with every release so the live page always shows what's
   // actually deployed — no more guessing whether a paste went through,
   // or which version is live when reporting a field issue.
-  const APP_VERSION = "v2.31.0";
+  const APP_VERSION = "v2.32.0";
 
   function VersionFooter() {
     return (

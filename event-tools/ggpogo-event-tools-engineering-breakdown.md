@@ -821,3 +821,31 @@ No Firebase rules change.
 - `ggpogo-event-tools-engineering-breakdown.md` — this section.
 
 No Firebase rules change, no new paths, no change to the Worker.
+
+---
+
+## Session: audience-aware reports (v2.32.0)
+
+**What prompted it.** Eric mentioned he would want to show this to city hall or park employees. The v2.31.0 report was the wrong artifact for that: every row carried a Campfire display name and the headline list was "Most check-ins". Flagged before building, rather than after.
+
+**The shape of the fix.** Not two report functions. One builder assembled from sections, with a preset per audience. Two functions would have drifted, and the privacy question would have had two answers.
+
+**Privacy is a single predicate.** `reportHasNames(sections)` is the only place it is decided. The charts were already name-free (the per-event SVG emits tick values and bar paths only; the bins SVG emits bin labels and counts), so excluding the roster section genuinely excludes every name. This is asserted by brute force: all 63 roster-free section combinations are generated and searched. Inspection would not have survived a later edit; the test will.
+
+**The banner follows the ticks, not the preset.** A host who picks "Community report" and then re-ticks the roster gets the red warning, because the preset is only a starting point. Driving the banner off the preset would have been a lie waiting to happen.
+
+**Why local storage.** These are one host's layout choices, not shared state. A Firebase path would have cost a rules change and published one person's preferences to every other host for no benefit. `loadReportPrefs` validates: unparseable JSON, a missing sections array, and unknown section keys all fall back or get filtered rather than reaching the renderer.
+
+**"Who comes back" reads first-timers off the series.** Recounting would have produced a second number that could disagree with the chart. When `split` is false the sentence is omitted rather than estimated.
+
+**12 month window.** Measured earlier at ~172 events and 5.7 MB. Added because annual is the unit a city thinks in, marked slow, left off the default.
+
+**One layout bug caught by rendering.** The print hint was `position:fixed` and overlapped the title on a narrow window. Moved into normal flow. The validator checks colour, not geometry; only looking at the output catches this.
+
+**Files touched**
+
+- `event-tools/event-tools.html` — `APP_VERSION` v2.31.0 → v2.32.0. New: `REPORT_SECTIONS`, `REPORT_PRESETS`, `REPORT_PREFS_KEY`, `reportHasNames`, `loadReportPrefs`, `saveReportPrefs`, `reportSummary`, `ReportBuilder`; 12 month entry in `REGULARS_WINDOWS`. Changed: `buildTrainerReport` (sectioned, titled, subtitled, name-aware footer), `RegularsApp` (prefs state, report card, CSV note), report CSS (`.noprintRow`, hero figure, lede).
+- `event-tools/ggpogo-event-tools-CHANGELOG.md` — v2.32.0 entry.
+- `event-tools/ggpogo-event-tools-engineering-breakdown.md` — this section.
+
+No Firebase rules change, no new paths, no change to the Worker.
