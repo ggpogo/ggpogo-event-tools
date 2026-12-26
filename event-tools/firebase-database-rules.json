@@ -92,6 +92,29 @@
       ".read": true,
       ".write": "auth != null"
     },
+    "pl:session": {
+      ".read": true,
+      ".write": "auth != null"
+    },
+    "pl:options": {
+      ".read": true,
+      ".write": "auth != null"
+    },
+    "pl:counts": {
+      ".read": true,
+      ".write": "auth != null",
+      "$optionId": {
+        ".write": "auth != null || (root.child('pl:session/open').val() === true && root.child('pl:options').child($optionId).exists() && data.isNumber() && newData.isNumber() && newData.val() == (data.val() + 1))"
+      }
+    },
+    "pl:votes": {
+      ".read": "auth != null",
+      ".write": "auth != null",
+      "$fp": {
+        ".read": true,
+        ".write": "auth != null || (!data.exists() && root.child('pl:session/open').val() === true && newData.hasChildren(['sessionId','optionId','at']) && newData.child('sessionId').isString() && newData.child('optionId').isString() && newData.child('at').isNumber() && newData.child('sessionId').val() === root.child('pl:session/id').val() && root.child('pl:options').child(newData.child('optionId').val()).exists())"
+      }
+    },
     "gw:session": {
       ".read": true,
       ".write": "auth != null"

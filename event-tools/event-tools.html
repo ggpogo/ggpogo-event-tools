@@ -1,22 +1,24 @@
 <!--
-  v2.26.0 - Announcements
-  One message from the host, shown at the top of every attendee screen.
-  - New host screen under Quick Links. Write a message, pick a tone
-    (Info / Heads up / Happening now), optionally have it hide itself
-    after 30 minutes to 4 hours, and take it down when it's done.
-  - Attendees see it on the landing page and above every tool, with a
-    dismiss button. Dismissal is per device and is keyed to the time the
-    message was posted, so editing a message brings it back for everyone
-    who had already waved it away. An edited announcement is a new one.
-  - Deliberately one message at a time. A stack of notices teaches
-    people to scroll past the one that mattered.
-  - The expiry exists because the most common announcement is about
-    something that is over in twenty minutes, and a stale "raffle
-    starting soon" sitting there all evening is worse than no banner.
-  - The host's Quick Links tile turns red and says "One is live" while a
-    message is up, and the host's own view of it ignores dismissal, so a
-    forgotten announcement cannot hide from the person who posted it.
-  - New Firebase path an:current, public read, host write. Rules updated.
+  v2.27.0 - Quick poll
+  One question, two to four answers, one vote per device.
+  - Lives inline on the landing page and above every tool rather than
+    behind its own tile. A poll people have to navigate to is a poll
+    almost nobody answers; this one is a single tap without leaving the
+    screen you were already on.
+  - Host screen under Quick Links: write the question and answers, pick
+    whether voters see the tally as soon as they vote or only once you
+    close it, then open, close, reopen or clear.
+  - Nobody sees the tally before they vote, under either setting. A
+    running total on screen steers the answers it is meant to measure.
+  - Closing keeps the result up so people can see how it landed.
+    Clearing takes it down and wipes the votes.
+  - Ties mark every tied answer rather than silently picking one, since
+    the host may well read the result out.
+  - A vote records the poll it belongs to, so a leftover vote from a
+    previous poll cannot lock anyone out of the current one.
+  - New Firebase paths pl:session, pl:options, pl:counts, pl:votes.
+    Rules updated: counts are world-readable so results can be shown,
+    individual votes are not.
 -->
 <div id="ggpogo-event-tools-root" style="min-height: 100vh; width: 100%;"></div>
 
@@ -1762,6 +1764,465 @@
     );
   }
 
+  // ───────────────────────────────────────────────────────────
+  // POLL (v2.27.0)
+  //
+  // One question, two to four answers, one vote per device. It lives
+  // inline on the landing page and above every tool rather than behind
+  // its own tile, because a poll people have to navigate to is a poll
+  // almost nobody answers. The whole interaction is meant to be one tap
+  // without leaving the screen you were already on.
+  //
+  // Firebase:
+  //   pl:session           { id, question, open, showResults, createdAt, closedAt }
+  //   pl:options/{id}      { label, order }
+  //   pl:counts/{id}       number
+  //   pl:votes/{fp}        { sessionId, optionId, at }
+  //
+  // Counts are a separate node from votes so the tally is readable by
+  // everyone while the individual votes are not. A vote carries the
+  // session id it belongs to, so a stale vote left over from a previous
+  // poll cannot lock someone out of the current one even if clearing
+  // the old votes failed.
+  // ───────────────────────────────────────────────────────────
+  const POLL_MIN_OPTIONS = 2;
+  const POLL_MAX_OPTIONS = 4;
+  const POLL_QUESTION_MAX = 120;
+  const POLL_OPTION_MAX = 60;
+
+  function pollOptionsObjToArray(obj) {
+    if (!obj) return [];
+    return Object.entries(obj)
+      .map(([id, v]) => ({
+        id,
+        label: v ? (v.label ? String(v.label) : "") : "",
+        order: v ? (typeof v.order === "number" ? v.order : 0) : 0,
+      }))
+      .sort((a, b) => a.order - b.order);
+  }
+
+  // Pure: tallies, whole-number percentages and which answers are
+  // leading. Ties mark every tied answer, because silently picking one
+  // of them as "the winner" would be a lie the host might read aloud.
+  function pollResults(options, counts) {
+    const safe = counts ? counts : {};
+    const rows = options.map(o => {
+      const raw = typeof safe[o.id] === "number" ? safe[o.id] : 0;
+      return { id: o.id, label: o.label, votes: raw > 0 ? raw : 0 };
+    });
+    let total = 0;
+    for (const r of rows) total += r.votes;
+    let top = 0;
+    for (const r of rows) { if (r.votes > top) top = r.votes; }
+    for (const r of rows) {
+      r.pct = total > 0 ? Math.round((r.votes / total) * 100) : 0;
+      r.leading = total > 0 ? (r.votes === top ? true : false) : false;
+    }
+    return { rows, total };
+  }
+
+  // Pure: a vote only counts for the poll it was cast in.
+  function myPollVote(voteRecord, sessionId) {
+    if (!voteRecord) return null;
+    if (!sessionId) return null;
+    if (voteRecord.sessionId !== sessionId) return null;
+    return voteRecord.optionId ? String(voteRecord.optionId) : null;
+  }
+
+  // Pure: what is wrong with the host's draft, or null if it is fine.
+  function pollDraftProblem(question, optionLabels) {
+    const q = question ? String(question).trim() : "";
+    if (!q) return "Write a question first.";
+    const filled = (optionLabels || [])
+      .map(s => (s ? String(s).trim() : ""))
+      .filter(s => s.length > 0);
+    if (filled.length < POLL_MIN_OPTIONS) return "Give people at least two answers to choose from.";
+    if (filled.length > POLL_MAX_OPTIONS) return "Four answers is the maximum.";
+    const lower = filled.map(s => s.toLowerCase());
+    if (new Set(lower).size !== lower.length) return "Two of the answers say the same thing.";
+    return null;
+  }
+
+  // Pure: should this device be shown the tally yet? Results are never
+  // visible before voting while the poll is open, otherwise the running
+  // total steers the answers it is supposed to be measuring.
+  function pollShowsResults(session, votedOptionId) {
+    if (!session) return false;
+    if (!session.open) return true;
+    if (!votedOptionId) return false;
+    return session.showResults === true;
+  }
+
+  async function registerPollVote(fp, sessionId, optionId) {
+    const result = await FB.transact(`pl:votes/${fp}`, (current) => {
+      if (current) return; // this device already voted — abort
+      return { sessionId, optionId, at: Date.now() };
+    });
+    if (!result) return { committed: false };
+    return { committed: result.committed, value: result.snapshot };
+  }
+
+  // Presentation only, shared by the attendee card and the host screen
+  // so the two always agree about what the numbers look like.
+  function PollBars({ c, rows, total, myOptionId }) {
+    return (
+      <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
+        {rows.map(r => {
+          const mine = myOptionId === r.id;
+          const fill = r.leading ? c.orange : c.paperEdge;
+          return (
+            <div key={r.id}>
+              <div style={{ display: "flex", alignItems: "baseline", gap: 6, marginBottom: 3 }}>
+                <div style={{ flex: 1, minWidth: 0, fontSize: 13.5, fontWeight: mine ? 700 : 600, color: c.ink, wordBreak: "break-word" }}>
+                  {r.label}{mine ? " · your pick" : ""}
+                </div>
+                <div style={{ fontSize: 12.5, fontWeight: 700, color: c.inkSoft, fontVariantNumeric: "tabular-nums" }}>
+                  {r.pct}% <span style={{ color: c.inkMute, fontWeight: 600 }}>({r.votes})</span>
+                </div>
+              </div>
+              <div style={{ height: 10, borderRadius: 999, background: c.paperDim, border: `1.5px solid ${c.paperEdge}`, overflow: "hidden" }}>
+                <div style={{ width: `${r.pct}%`, height: "100%", background: fill, borderRadius: 999, transition: "width 320ms ease" }} />
+              </div>
+            </div>
+          );
+        })}
+        <div style={{ fontSize: 11.5, color: c.inkMute, marginTop: 1 }}>
+          {total === 1 ? "1 vote" : `${total} votes`}
+        </div>
+      </div>
+    );
+  }
+
+  function PollCard({ c }) {
+    const [session, setSession] = useState(null);
+    const [optionsRaw, setOptionsRaw] = useState(null);
+    const [counts, setCounts] = useState(null);
+    const [voteRecord, setVoteRecord] = useState(null);
+    const [busyId, setBusyId] = useState("");
+    const [error, setError] = useState("");
+    const fp = fingerprint();
+
+    useEffect(() => {
+      const u1 = FB.watch("pl:session", (val) => setSession(val || null));
+      const u2 = FB.watch("pl:options", (val) => setOptionsRaw(val || null));
+      const u3 = FB.watch("pl:counts", (val) => setCounts(val || null));
+      return () => { u1(); u2(); u3(); };
+    }, []);
+
+    const sessionId = session ? session.id : null;
+    useEffect(() => {
+      if (!sessionId) { setVoteRecord(null); return undefined; }
+      let alive = true;
+      (async () => {
+        const mine = await FB.get(`pl:votes/${fp}`);
+        if (alive) setVoteRecord(mine || null);
+      })();
+      return () => { alive = false; };
+    }, [sessionId]);
+
+    const options = useMemo(() => pollOptionsObjToArray(optionsRaw), [optionsRaw]);
+    const myOptionId = myPollVote(voteRecord, sessionId);
+    const showResults = pollShowsResults(session, myOptionId);
+    const { rows, total } = pollResults(options, counts);
+
+    if (!session) return null;
+    if (options.length === 0) return null;
+
+    const vote = async (optionId) => {
+      if (busyId) return;
+      if (myOptionId) return;
+      if (!session.open) return;
+      setBusyId(optionId);
+      setError("");
+      const res = await registerPollVote(fp, session.id, optionId);
+      if (!res.committed) {
+        // Either this device already voted (another tab, a double tap)
+        // or the write was refused. Re-read rather than guess.
+        const mine = await FB.get(`pl:votes/${fp}`);
+        setVoteRecord(mine || null);
+        if (!mine) setError("That didn't go through. Give it another tap.");
+        setBusyId("");
+        return;
+      }
+      setVoteRecord(res.value);
+      await incrementCounter(`pl:counts/${optionId}`);
+      setBusyId("");
+    };
+
+    const closed = !session.open;
+
+    return (
+      <div style={{ marginBottom: 12 }}>
+        <div style={{
+          background: "#fff", border: `2px solid ${c.orangeDeep}`, borderRadius: 14,
+          padding: "11px 13px", boxShadow: `0 3px 0 ${c.orangeDeep}`, fontFamily: "Fredoka, sans-serif",
+        }}>
+          <div style={{ fontSize: 10.5, fontWeight: 700, color: c.orangeDeep, letterSpacing: 0.5, textTransform: "uppercase", display: "flex", alignItems: "center", gap: 5 }}>
+            <span>🗳️</span> {closed ? "Poll closed" : "Quick poll"}
+          </div>
+          <div style={{ fontSize: 15, fontWeight: 700, color: c.ink, lineHeight: 1.3, margin: "3px 0 9px", wordBreak: "break-word" }}>
+            {session.question}
+          </div>
+
+          {showResults ? (
+            <PollBars c={c} rows={rows} total={total} myOptionId={myOptionId} />
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
+              {options.map(o => {
+                const picked = myOptionId === o.id;
+                return (
+                  <button key={o.id} onClick={() => vote(o.id)} disabled={busyId ? true : (myOptionId ? true : closed)} style={{
+                    background: picked ? c.orange + "33" : "#fff",
+                    border: `2px solid ${picked ? c.orangeDeep : c.paperEdge}`,
+                    borderRadius: 12, padding: "9px 12px", cursor: myOptionId ? "default" : "pointer",
+                    textAlign: "left", fontFamily: "Fredoka, sans-serif", fontWeight: 600,
+                    fontSize: 14, color: c.ink, width: "100%", wordBreak: "break-word",
+                    opacity: busyId ? (busyId === o.id ? 1 : 0.55) : 1,
+                  }}>{o.label}</button>
+                );
+              })}
+            </div>
+          )}
+
+          {myOptionId ? (
+            session.showResults === true ? null : (
+              !closed ? (
+                <div style={{ fontSize: 11.5, color: c.inkMute, marginTop: 8 }}>
+                  Thanks. Results go up when the poll closes.
+                </div>
+              ) : null
+            )
+          ) : null}
+          {error ? (
+            <div style={{ fontSize: 12, fontWeight: 700, color: c.strawDeep, marginTop: 8 }}>{error}</div>
+          ) : null}
+        </div>
+      </div>
+    );
+  }
+
+  function PollSettings({ c, setView }) {
+    const [session, setSession] = useState(undefined);
+    const [optionsRaw, setOptionsRaw] = useState(null);
+    const [counts, setCounts] = useState(null);
+    const [question, setQuestion] = useState("");
+    const [drafts, setDrafts] = useState(["", "", "", ""]);
+    const [showResults, setShowResults] = useState(true);
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState("");
+    const { confirmState, requestConfirm, handleCancel, handleConfirm } = useConfirm();
+
+    useEffect(() => {
+      const u1 = FB.watch("pl:session", (val) => setSession(val || null));
+      const u2 = FB.watch("pl:options", (val) => setOptionsRaw(val || null));
+      const u3 = FB.watch("pl:counts", (val) => setCounts(val || null));
+      return () => { u1(); u2(); u3(); };
+    }, []);
+
+    const options = useMemo(() => pollOptionsObjToArray(optionsRaw), [optionsRaw]);
+    const { rows, total } = pollResults(options, counts);
+    const live = session ? session : null;
+
+    const setDraft = (i, val) => setDrafts(prev => prev.map((v, idx) => (idx === i ? val : v)));
+
+    const openPoll = async () => {
+      const problem = pollDraftProblem(question, drafts);
+      if (problem) { setError(problem); return; }
+      setBusy(true);
+      setError("");
+      const labels = drafts.map(s => s.trim()).filter(Boolean).slice(0, POLL_MAX_OPTIONS);
+      const nextOptions = {};
+      const nextCounts = {};
+      labels.forEach((label, i) => {
+        const oid = `o${i + 1}`;
+        nextOptions[oid] = { label: label.slice(0, POLL_OPTION_MAX), order: i };
+        nextCounts[oid] = 0;
+      });
+      // Old votes go first. If this failed and the write below still
+      // happened, the session id on each vote keeps last poll's voters
+      // from being locked out of this one.
+      await FB.remove("pl:votes");
+      const ok = await FB.update({
+        "pl:session": {
+          id: `pl${Date.now().toString(36)}`,
+          question: question.trim().slice(0, POLL_QUESTION_MAX),
+          open: true,
+          showResults: showResults === true,
+          createdAt: Date.now(),
+          closedAt: null,
+        },
+        "pl:options": nextOptions,
+        "pl:counts": nextCounts,
+      });
+      setBusy(false);
+      if (!ok) setError("Couldn't open the poll. Try again.");
+    };
+
+    const closePoll = async () => {
+      setBusy(true);
+      await FB.update({ "pl:session/open": false, "pl:session/closedAt": Date.now() });
+      setBusy(false);
+    };
+
+    const reopenPoll = async () => {
+      setBusy(true);
+      await FB.update({ "pl:session/open": true, "pl:session/closedAt": null });
+      setBusy(false);
+    };
+
+    const clearPoll = () => {
+      requestConfirm("Clear this poll and its votes for everyone?", async () => {
+        setBusy(true);
+        await FB.remove("pl:votes");
+        await FB.update({ "pl:session": null, "pl:options": null, "pl:counts": null });
+        setQuestion("");
+        setDrafts(["", "", "", ""]);
+        setBusy(false);
+      });
+    };
+
+    return (
+      <div style={{ maxWidth: 460, margin: "0 auto" }}>
+        <BackButton c={c} onClick={() => setView("home")} />
+
+        <div style={{ textAlign: "center", margin: "6px 0 16px" }}>
+          <div style={{ fontFamily: "Fredoka, sans-serif", fontWeight: 700, fontSize: 24, color: c.ink }}>Quick poll</div>
+          <div style={{ fontSize: 13, color: c.inkSoft, marginTop: 2 }}>One question, one tap, one vote per device.</div>
+        </div>
+
+        {session === undefined ? (
+          <CenterMsg c={c} text="Loading..." />
+        ) : (live ? (
+          <Paper c={c} accent={live.open ? c.orange : c.paperEdge} style={{ marginBottom: 14 }}>
+            <div style={{ fontSize: 11, fontWeight: 700, color: c.inkMute, letterSpacing: 0.5, textTransform: "uppercase", marginBottom: 8 }}>
+              {live.open ? "Open right now" : "Closed"}
+            </div>
+            <div style={{ fontSize: 16, fontWeight: 700, color: c.ink, lineHeight: 1.3, marginBottom: 10, wordBreak: "break-word" }}>
+              {live.question}
+            </div>
+            <PollBars c={c} rows={rows} total={total} myOptionId={null} />
+            <div style={{ fontSize: 11.5, color: c.inkMute, marginTop: 8 }}>
+              {live.showResults === true
+                ? "Voters see the tally as soon as they vote."
+                : "Voters only see the tally once you close the poll."}
+            </div>
+            <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
+              {live.open ? (
+                <StickerBtn fill={c.orange} shadow={c.orangeDeep} onClick={closePoll} disabled={busy} small>Close the poll</StickerBtn>
+              ) : (
+                <StickerBtn fill={c.grassMid} shadow={c.grassDeep} onClick={reopenPoll} disabled={busy} small>Reopen it</StickerBtn>
+              )}
+              <StickerBtn fill={c.paperDim} shadow={c.paperEdge} onClick={clearPoll} disabled={busy} small style={{ color: c.ink }}>
+                Clear
+              </StickerBtn>
+            </div>
+            <div style={{ fontSize: 11.5, color: c.inkMute, marginTop: 10, lineHeight: 1.4 }}>
+              Closing keeps the result on screen so people can see how it landed. Clearing takes it down and wipes the votes.
+            </div>
+          </Paper>
+        ) : (
+          <Paper c={c} accent={c.orange}>
+            <div style={{ fontSize: 11, fontWeight: 700, color: c.inkMute, letterSpacing: 0.5, textTransform: "uppercase", marginBottom: 8 }}>
+              Ask something
+            </div>
+
+            <input
+              value={question}
+              onChange={(e) => setQuestion(e.target.value)}
+              maxLength={POLL_QUESTION_MAX}
+              placeholder="Which raid should we do next?"
+              style={{ width: "100%", padding: "10px 12px", fontSize: 15, fontFamily: "Fredoka, sans-serif" }}
+            />
+            <div style={{ fontSize: 11, color: c.inkMute, textAlign: "right", marginTop: 2 }}>
+              {question.trim().length} / {POLL_QUESTION_MAX}
+            </div>
+
+            <div style={{ fontSize: 12, fontWeight: 700, color: c.inkSoft, margin: "10px 0 6px" }}>Answers (two to four)</div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
+              {drafts.map((d, i) => (
+                <input
+                  key={i}
+                  value={d}
+                  onChange={(e) => setDraft(i, e.target.value)}
+                  maxLength={POLL_OPTION_MAX}
+                  placeholder={i < 2 ? `Answer ${i + 1}` : `Answer ${i + 1} (optional)`}
+                  style={{ width: "100%", padding: "9px 12px", fontSize: 14, fontFamily: "Fredoka, sans-serif" }}
+                />
+              ))}
+            </div>
+
+            <div style={{ fontSize: 12, fontWeight: 700, color: c.inkSoft, margin: "12px 0 6px" }}>When people see the tally</div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              {[{ key: true, label: "As soon as they vote" }, { key: false, label: "Only when I close it" }].map(opt => {
+                const picked = showResults === opt.key;
+                return (
+                  <button key={String(opt.key)} onClick={() => setShowResults(opt.key)} style={{
+                    background: picked ? c.orange + "33" : "#fff",
+                    border: `2px solid ${picked ? c.orangeDeep : c.paperEdge}`,
+                    borderRadius: 999, padding: "6px 12px", cursor: "pointer",
+                    fontFamily: "Fredoka, sans-serif", fontWeight: 700, fontSize: 12.5,
+                    color: picked ? c.orangeDeep : c.inkSoft,
+                  }}>{opt.label}</button>
+                );
+              })}
+            </div>
+            <div style={{ fontSize: 11.5, color: c.inkMute, marginTop: 6 }}>
+              Nobody sees the tally before they vote either way. A running total on screen steers the answers it is meant to be measuring.
+            </div>
+
+            {error ? (
+              <div style={{ fontSize: 12.5, fontWeight: 700, color: c.strawDeep, marginTop: 10 }}>{error}</div>
+            ) : null}
+
+            <StickerBtn fill={c.orange} shadow={c.orangeDeep} onClick={openPoll} disabled={busy}
+              style={{ width: "100%", marginTop: 14, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
+              {busy ? "Opening…" : "Open the poll"}
+            </StickerBtn>
+            <div style={{ fontSize: 11.5, color: c.inkMute, marginTop: 8 }}>
+              It appears straight away on the landing page and above every tool. No QR, no tapping through.
+            </div>
+          </Paper>
+        ))}
+
+        <ConfirmModal confirmState={confirmState} onCancel={handleCancel} onConfirm={handleConfirm} />
+      </div>
+    );
+  }
+
+  function PollQuickTile({ c, setView }) {
+    const [session, setSession] = useState(null);
+    const [counts, setCounts] = useState(null);
+
+    useEffect(() => {
+      const u1 = FB.watch("pl:session", (val) => setSession(val || null));
+      const u2 = FB.watch("pl:counts", (val) => setCounts(val || null));
+      return () => { u1(); u2(); };
+    }, []);
+
+    let total = 0;
+    if (counts) {
+      for (const v of Object.values(counts)) { if (typeof v === "number") total += v; }
+    }
+    const open = session ? session.open === true : false;
+    const accent = open ? c.orange : c.blue;
+    const accentDeep = open ? c.orangeDeep : c.blueDeep;
+
+    return (
+      <div onClick={() => setView("poll")} style={{ cursor: "pointer" }}>
+        <Paper c={c} accent={accent} style={{ padding: "14px 10px", textAlign: "center" }}>
+          <IconBox emoji="🗳️" bg={accent + "33"} border={accentDeep} size={36} fontSize={18} />
+          <div style={{ fontWeight: 700, fontSize: 12, color: c.ink, marginTop: 8 }}>Quick poll</div>
+          {open ? (
+            <div style={{ fontSize: 10, fontWeight: 700, color: c.orangeDeep, marginTop: 3, display: "flex", alignItems: "center", justifyContent: "center", gap: 4 }}>
+              <span style={{ width: 6, height: 6, borderRadius: "50%", background: c.orange, display: "inline-block" }} />
+              {total === 1 ? "1 vote" : `${total} votes`}
+            </div>
+          ) : null}
+        </Paper>
+      </div>
+    );
+  }
+
   function AttendeeShell({ c, children, currentTool }) {
     const [gwSession, setGwSession] = useState(null);
     const [gcSession, setGcSession] = useState(null);
@@ -1820,6 +2281,7 @@
     return (
       <div style={{ maxWidth: 420, margin: "0 auto", paddingTop: 12 }}>
         <AnnouncementBanner c={c} />
+        <PollCard c={c} />
         <div style={{ marginBottom: 10 }}>
           <button onClick={goHome} style={{
             background: "rgba(255,252,242,0.9)", border: `2px solid ${c.paperEdge}`, borderRadius: 999,
@@ -2339,6 +2801,7 @@
             {/* ─── Quick links ─── */}
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
               <AnnouncementQuickTile c={c} setView={setView} />
+              <PollQuickTile c={c} setView={setView} />
               <div onClick={() => setView("branding")} style={{ cursor: "pointer" }}>
                 <Paper c={c} accent={c.sun} style={{ padding: "14px 10px", textAlign: "center" }}>
                   <IconBox emoji="🎨" bg={c.sun + "33"} border={c.sunDeep} size={36} fontSize={18} />
@@ -2351,7 +2814,7 @@
                   <div style={{ fontWeight: 700, fontSize: 12, color: c.ink, marginTop: 8 }}>Meetup Stats</div>
                 </Paper>
               </div>
-              <div onClick={() => setView("passportsettings")} style={{ cursor: "pointer" }}>
+              <div onClick={() => setView("passportsettings")} style={{ cursor: "pointer", gridColumn: "1 / -1" }}>
                 <Paper c={c} accent={c.purple} style={{ padding: "14px 10px", textAlign: "center" }}>
                   <IconBox emoji="🏅" bg={c.purple + "33"} border={c.purpleDeep} size={36} fontSize={18} />
                   <div style={{ fontWeight: 700, fontSize: 12, color: c.ink, marginTop: 8 }}>Passport settings</div>
@@ -3016,6 +3479,7 @@
         </div>
 
         <AnnouncementBanner c={c} />
+        <PollCard c={c} />
 
         {/* ── Who you are. Asked once, here, and never again. ── */}
         <Paper c={c} accent={hasIdentity ? c.grassMid : c.blue} style={{ padding: "18px 20px", marginBottom: 14 }}>
@@ -10159,7 +10623,7 @@
   // Bump this with every release so the live page always shows what's
   // actually deployed — no more guessing whether a paste went through,
   // or which version is live when reporting a field issue.
-  const APP_VERSION = "v2.26.0";
+  const APP_VERSION = "v2.27.0";
 
   function VersionFooter() {
     return (
@@ -10391,6 +10855,7 @@
     const showPassport = view === "passport" ? isHost : false;
     const showPassportSettings = view === "passportsettings" ? isHost : false;
     const showAnnouncements = view === "announcements" ? isHost : false;
+    const showPoll = view === "poll" ? isHost : false;
     const showMyPassport = view === "mypassport" ? !!authUser : false;
 
     return (
@@ -10413,6 +10878,7 @@
         {showPassport ? <PassportApp setView={setView} c={c} /> : null}
         {showPassportSettings ? <PassportSettings c={c} setView={setView} /> : null}
         {showAnnouncements ? <AnnouncementsSettings c={c} setView={setView} /> : null}
+        {showPoll ? <PollSettings c={c} setView={setView} /> : null}
         {showMyPassport ? <MyPassport setView={setView} c={c} authUser={authUser} /> : null}
         <DiagnosticsPanel enabled={showDiagnostics} />
         <VersionFooter />

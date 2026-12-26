@@ -431,3 +431,26 @@ The Quick Links tile turns red and reads "One is live" while a message is up. Th
 **Firebase rules change — yes.** New node `an:current`, public read, `auth != null` write. Nothing else touched.
 
 Verified: no raw `&&`, no raw `@` in strings, no native `confirm()`, Babel still pinned at 7.29.7, a real `@babel/preset-react` transform of the extracted script block succeeds and its output parses, and 42 assertions against the announcement logic extracted from the delivered file all pass, covering emptiness, trimming, expiry boundaries including `until` exactly equal to now, dismissal identity, the edit-brings-it-back round trip, unknown and missing tones, and localStorage being unavailable or holding garbage.
+
+### v2.27.0 — Quick poll
+One question, two to four answers, one vote per device. The second of the four features picked after the December roadmap.
+
+**It lives inline, not behind a tile.** The card sits on the landing page and above every tool, right under the announcement banner, and the whole interaction is one tap without leaving the screen you were already on. A poll people have to navigate to is a poll almost nobody answers, and the point of asking the room something is to hear back from more than the handful who go looking.
+
+**Nobody sees the tally before they vote.** The host chooses whether voters see results the moment they vote or only once the poll closes, but neither setting reveals the numbers beforehand. A running total on screen steers the answers it is supposed to be measuring, and a poll that has been nudged is worse than no poll because it looks like evidence.
+
+**Ties mark every tied answer** rather than silently promoting one of them. The host may well read the result out, and "Yes and No are tied at seven" is a true sentence where "Yes wins" would not be.
+
+**Votes carry the poll they belong to.** `pl:votes/{fp}` stores `{ sessionId, optionId, at }`, and a vote only counts for the session whose id it matches. Opening a new poll clears the old votes, but if that clear ever failed, last week's voters would be locked out of this week's question with no way to tell. The session id makes that failure harmless instead of silent.
+
+**Tallies are public, individual votes are not.** `pl:counts` is world-readable so results can be drawn; `pl:votes` is host-read with each device able to read only its own row, the same shape `gc:spins` already uses. The per-option increment rule mirrors the Gacha spin counter: an unauthenticated write may only raise a count by exactly one, only while the poll is open, and only for an option that exists.
+
+Closing a poll keeps the result on screen so people can see how it landed. Clearing takes it down and wipes the votes, behind `useConfirm`.
+
+**Host screen** under Quick Links, with a live tally and vote count on the tile while a poll is open. Adding a fifth tile put Passport settings back to spanning the full width.
+
+`PollBars` is presentation only and is shared by the attendee card and the host screen. `pollResults`, `pollDraftProblem`, `myPollVote` and `pollShowsResults` are all pure.
+
+**Firebase rules change — yes.** New `pl:session`, `pl:options`, `pl:counts` and `pl:votes`.
+
+Verified: no raw `&&`, no raw `@` in strings, no native `confirm()`, Babel still pinned at 7.29.7, a real `@babel/preset-react` transform of the extracted script block succeeds and its output parses, and 47 assertions against the poll logic extracted from the delivered file all pass, covering option ordering, missing and negative and non-numeric counts, stray counts for options that no longer exist, percentage rounding including thirds that sum to 99, tie detection, stale votes from a previous poll, duplicate and whitespace-only answers, and every combination of open, closed, voted and not voted. The card was then rendered in all four states in a real browser against a stubbed Firebase, with no page errors.

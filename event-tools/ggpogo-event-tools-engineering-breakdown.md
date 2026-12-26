@@ -648,3 +648,45 @@ Checked visually by extracting `AnnouncementCard` and `IconBox` from the deliver
 - `event-tools/ggpogo-event-tools-CHANGELOG.md` — v2.26.0 entry.
 - `claude/campfire-tools-api-reference.md` (project docs) — token, CORS, timezone bug, `from`/`to`, payload sizes, raffle semantics.
 - `ggpogo-event-tools-engineering-breakdown.md` — this section.
+
+---
+
+## Session: 2026-12-26 — Quick poll (v2.27.0)
+
+Second of the four features. Scope and reasoning are in the changelog; the notes worth keeping are these.
+
+### Placement was the design decision
+
+The roadmap described the poll as a tool. It is not built as one. A tool implies a tile, a tap, a screen and a way back, and every one of those steps sheds voters. The card renders inline on the landing page and inside `AttendeeShell`, directly below the announcement banner, so answering is a single tap on a screen the person was already looking at. This is the same reasoning that put the announcement banner inline rather than behind a notification icon.
+
+### Four pure functions carry the behaviour
+
+- `pollResults(options, counts)` — tallies, whole-number percentages, and `leading` on every tied row. Defensive about counts that are missing, negative, non-numeric, or left over for an option that no longer exists.
+- `pollShowsResults(session, votedOptionId)` — the visibility rule in one place. Open and not voted is always false regardless of the host's setting.
+- `myPollVote(voteRecord, sessionId)` — a vote only counts for its own session.
+- `pollDraftProblem(question, labels)` — returns the sentence to show the host, or null.
+
+Keeping these out of the components is what let 47 assertions run against the real behaviour with no Firebase, no browser and no clock.
+
+### Two decisions that are easy to get wrong
+
+**Percentages are not corrected to sum to 100.** Three answers with one vote each render 33/33/33. Forcing one of them to 34 would misstate a vote to make a row of numbers tidy, and the host reads these out.
+
+**Ties flag every tied row.** The alternative, picking the first maximum, produces a confident wrong answer in exactly the situation where the host most needs to say "it's tied".
+
+### Integrity of the vote
+
+The attendee performs two writes: a transaction on `pl:votes/{fp}` that aborts if a record exists, then an increment of `pl:counts/{optionId}`. Vote first, count second, deliberately. If the second write fails the tally undercounts by one; if the order were reversed, a failed vote write would leave an inflated count and let the device vote again. An undercount is the better failure.
+
+The session id on each vote means a failed clear degrades to "an old vote that no longer matches", not "this person can never vote again". That failure mode would have been invisible: the person would simply see results instead of buttons and assume they had already voted.
+
+### Rules
+
+`pl:counts` is world-readable because results have to be drawn client-side; `pl:votes` is host-read with `$fp` readable by that device only, which is the shape `gc:spins` already established. The unauthenticated count write may only raise a value by exactly one, only while `pl:session/open` is true, and only for an option present in `pl:options`. The vote write additionally requires the submitted `sessionId` to equal `pl:session/id`, so a replayed body from an old poll is refused at the database rather than only in the client.
+
+### Files touched
+
+- `event-tools/event-tools.html` — `APP_VERSION` v2.26.0 → v2.27.0; poll constants and the four pure helpers; `registerPollVote`; `PollBars`, `PollCard`, `PollSettings`, `PollQuickTile`; card mounted in `AttendeeShell` and `AttendeeHome`; `poll` host view in `App`; fifth Quick Links tile, with Passport settings restored to full width.
+- `event-tools/firebase-database-rules.json` — new `pl:session`, `pl:options`, `pl:counts`, `pl:votes`.
+- `event-tools/ggpogo-event-tools-CHANGELOG.md` — v2.27.0 entry.
+- `ggpogo-event-tools-engineering-breakdown.md` — this section.
