@@ -723,3 +723,36 @@ A row tagged to a tool renders a chip rather than a link. A link is dead wheneve
 - `event-tools/firebase-database-rules.json` — new `sc:items`, `sc:meta`, `sc:templates`.
 - `event-tools/ggpogo-event-tools-CHANGELOG.md` — v2.28.0 entry.
 - `ggpogo-event-tools-engineering-breakdown.md` — this section.
+
+---
+
+## Session: 2026-12-26 (same day) — Regulars (v2.29.0)
+
+Host-side attendance view. The thing that shaped it was payload size, measured earlier the same day: all time is 552 events and 10.5 MB with names, 2026 is 172 events and 5.7 MB at ~3.1 s, 90 days is 43 events and 1.4 MB at ~1.3 s. An all-time pull with names on a phone at a meetup is not viable, so the screen is windowed and pulls on demand.
+
+### The two-source trick
+
+Windowing creates a problem it does not solve: inside a 90 day window you cannot tell a first-timer from someone whose last visit was a year ago. Both look identical.
+
+`stats:cache` solves it for free. The nightly Worker already writes every event with `{ id, rsvp_status }` and no names, which is exactly the shape needed: `memberIdsCheckedInBefore(cacheEvents, windowStart)` produces the set of everyone who had ever checked in before the window, and anyone in the window outside that set is genuinely new. No extra fetch, no names persisted, and it reuses a node that already exists with host-only rules.
+
+This is also why there is no rules change in this release. The screen reads `stats:settings` and `stats:cache` and writes nothing.
+
+### Lapsed is window-relative, deliberately
+
+"Used to be a regular, has gone quiet" would ideally be measured against all time. It is not, because naming those people requires their names, and their names are only in a pull large enough to cover their last visit, which is the pull being avoided. So the definition is scoped: at least three check-ins inside the window, nothing in the last third of it. It is honest about what it measures and the screen says so.
+
+### Small things worth keeping
+
+- Only `CHECKED_IN` is counted. `ACCEPTED` is an RSVP, not attendance, and counting it would inflate every number quietly.
+- A blank `display_name` on one event is filled in from another event where the person has one, since Campfire returns empty strings fairly often.
+- Search matches display name and username but deliberately not member id, so the `E:` ids never become searchable through the UI.
+- The fetch URL is built with `URLSearchParams`, so no literal ampersand enters the file. This is the WordPress sanitiser rule, not style.
+
+### Files touched
+
+- `event-tools/event-tools.html` — `APP_VERSION` v2.28.0 → v2.29.0; `regularsDisplayName`, `regularsFromEvents`, `memberIdsCheckedInBefore`, `splitRegulars`, `searchRegulars`; `RegularsRow`, `RegularsList`, `RegularsApp`, `RegularsQuickTile`; `regulars` host view in `App`; seventh Quick Links tile with Passport settings spanning the last row.
+- `event-tools/ggpogo-event-tools-CHANGELOG.md` — v2.29.0 entry.
+- `ggpogo-event-tools-engineering-breakdown.md` — this section.
+
+No Firebase rules change.

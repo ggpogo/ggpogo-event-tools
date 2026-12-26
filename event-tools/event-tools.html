@@ -1,26 +1,24 @@
 <!--
-  v2.28.0 - Schedule
-  What's on tonight, shown to everyone on the page.
-  - A card, not a run-of-show tool. Rows of time plus label, built
-    fresh each meetup and cleared when it's over, so a stale schedule
-    is impossible. It can only fail by being absent, which reads
-    correctly as "no schedule today".
-  - Attendees see the next two items with a "see all"; past rows grey
-    out and the next one is marked. It updates itself every 30 seconds.
-  - Templates are opt-in both ways. Save the rows you just built under
-    a name, load one to pre-fill the next meetup of the same shape.
-    Editing a loaded schedule never writes back to the template, so
-    nothing drifts behind your back. A one-off like GO Fest is simply
-    built and not saved.
-  - Template rows store OFFSETS from the event start, not clock times.
-    A Raid Hour template dropped onto a Community Day starting three
-    hours earlier would otherwise put every row in the wrong place. Set
-    "Event starts" and the offsets resolve against it; you see real
-    clock times, never offsets.
-  - Rows can be tagged to a tool, and if the Giveaway has a drawing
-    time set there is a one-tap button to add it as a row.
-  - New Firebase paths sc:items and sc:meta, both public read and host
-    write, plus host-only sc:templates. Rules updated.
+  v2.29.0 - Regulars
+  Host-only. Who keeps coming back, who turned up for the first time,
+  and who used to be a regular and has gone quiet. All from Campfire
+  check-ins, which the app already pulls for Meetup Stats.
+  - Pulled on demand over a 30, 90 or 180 day window, and kept in
+    memory only. Names are never written to the database. The all-time
+    pull with names is 10.5 MB, which is not something to drop on a
+    phone; 90 days is 1.4 MB.
+  - First-timer detection reads stats:cache, which the nightly Worker
+    already writes and which holds member ids without names. That is
+    the only way to tell a genuine first-timer from someone whose last
+    visit was a year ago, and it costs nothing extra.
+  - "Gone quiet" is measured inside the chosen window on purpose.
+    Judging it against all time would need names for people who have
+    not been here in months, and those live only in a much larger pull.
+  - Only CHECKED_IN counts. An RSVP that never showed up is not
+    attendance.
+  - Includes a name lookup showing which events someone attended.
+  - No new Firebase paths and no rules change: it reads stats:settings
+    and stats:cache, which already exist and are already host-only.
 -->
 <div id="ggpogo-event-tools-root" style="min-height: 100vh; width: 100%;"></div>
 
@@ -2744,6 +2742,393 @@
     );
   }
 
+  // ───────────────────────────────────────────────────────────
+  // REGULARS (v2.29.0) — host only
+  //
+  // Who keeps coming back, who turned up for the first time, and who
+  // used to be a regular and has gone quiet. All of it is derived from
+  // Campfire check-ins, which the app already pulls for Meetup Stats.
+  //
+  // Two sources, deliberately:
+  //   * A windowed fetch WITH names, for everything on screen. Pulling
+  //     all 552 events with member names is 10.5 MB, which is not
+  //     something to drop on a phone. 90 days is 43 events and 1.4 MB.
+  //   * stats:cache, which the nightly Worker already writes, for the
+  //     set of member ids seen BEFORE the window. That is the only way
+  //     to tell a genuine first-timer from someone who was last here a
+  //     year ago, and it costs nothing because the cache is already
+  //     there and carries no names.
+  //
+  // Names are held in memory for the life of the screen and never
+  // written back to Firebase. stats:cache deliberately strips them, and
+  // this screen does not undo that.
+  //
+  // No new Firebase paths: it reads stats:settings and stats:cache,
+  // both of which already exist and are already host-only.
+  // ───────────────────────────────────────────────────────────
+  const REGULARS_CLUB_ID_FALLBACK = "37783c12-f35f-488c-8fd1-36ea2b2e4a4d";
+  const REGULARS_PROXY_FALLBACK = "https://ggpogo-campfire-proxy.nianiiki14.workers.dev";
+  const REGULARS_LAPSED_MIN_VISITS = 3;
+  const REGULARS_LIST_PREVIEW = 10;
+
+  const REGULARS_WINDOWS = [
+    { key: "30", label: "30 days", days: 30 },
+    { key: "90", label: "90 days", days: 90 },
+    { key: "180", label: "6 months", days: 180 },
+  ];
+
+  function regularsDisplayName(rec) {
+    if (!rec) return "Unnamed trainer";
+    if (rec.name) return rec.name;
+    if (rec.username) return rec.username;
+    return "Unnamed trainer";
+  }
+
+  // Pure: fold raw Campfire events into one record per person. Only
+  // CHECKED_IN counts; an RSVP that never showed up is not attendance.
+  function regularsFromEvents(rawEvents) {
+    const byId = new Map();
+    let eventCount = 0;
+    let checkInTotal = 0;
+    for (const e of rawEvents || []) {
+      if (!e) continue;
+      eventCount++;
+      const t = e.time ? Date.parse(e.time) : NaN;
+      const at = Number.isFinite(t) ? t : null;
+      for (const m of e.members || []) {
+        if (!m) continue;
+        if (m.rsvp_status !== "CHECKED_IN") continue;
+        const id = m.id ? String(m.id) : "";
+        if (!id) continue;
+        checkInTotal++;
+        let rec = byId.get(id);
+        if (!rec) {
+          rec = { id, name: "", username: "", count: 0, firstAt: null, lastAt: null, events: [] };
+          byId.set(id, rec);
+        }
+        const display = m.display_name ? String(m.display_name).trim() : "";
+        const uname = m.username ? String(m.username).trim() : "";
+        if (display) { if (!rec.name) rec.name = display; }
+        if (uname) { if (!rec.username) rec.username = uname; }
+        rec.count++;
+        if (at !== null) {
+          if (rec.firstAt === null) rec.firstAt = at;
+          else if (at < rec.firstAt) rec.firstAt = at;
+          if (rec.lastAt === null) rec.lastAt = at;
+          else if (at > rec.lastAt) rec.lastAt = at;
+        }
+        rec.events.push({ id: e.id || "", name: e.name ? String(e.name) : "", at });
+      }
+    }
+    const attendees = [...byId.values()];
+    for (const a of attendees) a.events.sort((x, y) => (y.at || 0) - (x.at || 0));
+    attendees.sort((a, b) => {
+      if (b.count !== a.count) return b.count - a.count;
+      return (b.lastAt || 0) - (a.lastAt || 0);
+    });
+    return { attendees, eventCount, checkInTotal, uniqueAttendees: attendees.length };
+  }
+
+  // Pure: every member id that had checked in before a given moment.
+  // Fed from stats:cache, which holds ids and statuses but no names.
+  function memberIdsCheckedInBefore(cacheEvents, beforeMs) {
+    const ids = new Set();
+    for (const e of cacheEvents || []) {
+      if (!e) continue;
+      const t = e.time ? Date.parse(e.time) : NaN;
+      if (!Number.isFinite(t)) continue;
+      if (t >= beforeMs) continue;
+      for (const m of e.members || []) {
+        if (!m) continue;
+        if (m.rsvp_status !== "CHECKED_IN") continue;
+        if (m.id) ids.add(String(m.id));
+      }
+    }
+    return ids;
+  }
+
+  // Pure: split the window's attendees into first-timers and people who
+  // were regular earlier in the window and have since gone quiet.
+  //
+  // "Lapsed" is measured inside the window on purpose. Judging it
+  // against all time would need names for people who have not been
+  // here in months, and those names are only in a much larger pull.
+  function splitRegulars(attendees, nowMs, lapsedDays, seenBeforeIds) {
+    const cutoff = nowMs - lapsedDays * 86400000;
+    const newFaces = [];
+    const lapsed = [];
+    for (const a of attendees) {
+      const seenBefore = seenBeforeIds ? seenBeforeIds.has(a.id) : false;
+      if (!seenBefore) newFaces.push(a);
+      if (a.count >= REGULARS_LAPSED_MIN_VISITS) {
+        if (a.lastAt !== null) { if (a.lastAt < cutoff) lapsed.push(a); }
+      }
+    }
+    newFaces.sort((a, b) => (b.firstAt || 0) - (a.firstAt || 0));
+    lapsed.sort((a, b) => (a.lastAt || 0) - (b.lastAt || 0));
+    return { newFaces, lapsed };
+  }
+
+  function searchRegulars(attendees, query) {
+    const q = query ? String(query).trim().toLowerCase() : "";
+    if (!q) return [];
+    return attendees.filter(a => {
+      if (a.name) { if (a.name.toLowerCase().indexOf(q) >= 0) return true; }
+      if (a.username) { if (a.username.toLowerCase().indexOf(q) >= 0) return true; }
+      return false;
+    });
+  }
+
+  function regularsShortDate(ms) {
+    if (!ms) return "";
+    return new Date(ms).toLocaleDateString([], { month: "short", day: "numeric" });
+  }
+
+  function RegularsRow({ c, rec, accent, trailing }) {
+    return (
+      <div style={{ display: "flex", alignItems: "baseline", gap: 8, padding: "6px 0", borderBottom: `1px dashed ${c.paperEdge}` }}>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontSize: 14, fontWeight: 700, color: c.ink, wordBreak: "break-word" }}>{regularsDisplayName(rec)}</div>
+          {rec.username ? (
+            rec.username === rec.name ? null : (
+              <div style={{ fontSize: 11.5, color: c.inkMute, wordBreak: "break-word" }}>{rec.username}</div>
+            )
+          ) : null}
+        </div>
+        <div style={{ fontSize: 12.5, fontWeight: 700, color: accent, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
+          {trailing}
+        </div>
+      </div>
+    );
+  }
+
+  function RegularsList({ c, rows, accent, trailingFor, emptyText }) {
+    const [showAll, setShowAll] = useState(false);
+    if (rows.length === 0) {
+      return <div style={{ fontSize: 13, color: c.inkSoft }}>{emptyText}</div>;
+    }
+    const shown = showAll ? rows : rows.slice(0, REGULARS_LIST_PREVIEW);
+    return (
+      <div>
+        {shown.map(r => <RegularsRow key={r.id} c={c} rec={r} accent={accent} trailing={trailingFor(r)} />)}
+        {rows.length > REGULARS_LIST_PREVIEW ? (
+          <button onClick={() => setShowAll(!showAll)} style={{
+            background: "transparent", border: "none", padding: "6px 0 0", cursor: "pointer",
+            fontFamily: "Fredoka, sans-serif", fontWeight: 700, fontSize: 12, color: accent,
+          }}>{showAll ? "Show fewer" : `See all ${rows.length} ›`}</button>
+        ) : null}
+      </div>
+    );
+  }
+
+  function RegularsApp({ c, setView }) {
+    const [windowKey, setWindowKey] = useState("90");
+    const [loading, setLoading] = useState(false);
+    const [error, setError] = useState("");
+    const [data, setData] = useState(null); // { attendees, eventCount, checkInTotal, fetchedAt, days }
+    const [seenBefore, setSeenBefore] = useState(null);
+    const [query, setQuery] = useState("");
+    const [settings, setSettings] = useState(null);
+
+    useEffect(() => {
+      (async () => {
+        const s = await FB.get("stats:settings");
+        setSettings(s || {});
+      })();
+    }, []);
+
+    const clubId = settings ? (settings.clubId ? settings.clubId : REGULARS_CLUB_ID_FALLBACK) : "";
+    const proxyBase = settings
+      ? (settings.proxyBase != null ? settings.proxyBase : REGULARS_PROXY_FALLBACK)
+      : "";
+
+    const pull = async () => {
+      if (!clubId) { setError("No club ID configured. Set one in Meetup Stats first."); return; }
+      const win = REGULARS_WINDOWS.find(w => w.key === windowKey) || REGULARS_WINDOWS[1];
+      setLoading(true);
+      setError("");
+      const now = Date.now();
+      const fromMs = now - win.days * 86400000;
+      // Built with URLSearchParams rather than string concatenation, so
+      // no literal ampersand ever appears in this file.
+      const params = new URLSearchParams({
+        from: new Date(fromMs).toISOString(),
+        to: new Date(now).toISOString(),
+      });
+      const base = proxyBase ? proxyBase : `https://cmpf-tools.de/api`;
+      const url = `${base}/clubs/${clubId}/events?${params.toString()}`;
+      try {
+        const res = await fetch(url);
+        if (res.status === 404) {
+          setData({ attendees: [], eventCount: 0, checkInTotal: 0, uniqueAttendees: 0, fetchedAt: now, days: win.days });
+          setLoading(false);
+          return;
+        }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const raw = await res.json();
+        if (!Array.isArray(raw)) throw new Error("Unexpected response shape");
+        const summary = regularsFromEvents(raw);
+        setData({ ...summary, fetchedAt: now, days: win.days });
+
+        // First-timer detection needs history, which the nightly cache
+        // already holds without names.
+        const cache = await FB.get("stats:cache");
+        const cacheEvents = cache ? (cache.events || []) : [];
+        setSeenBefore(memberIdsCheckedInBefore(cacheEvents, fromMs));
+      } catch (e) {
+        setError("Couldn't pull the numbers. This is usually the proxy or a network hiccup — try again, or check the proxy setting in Meetup Stats.");
+      }
+      setLoading(false);
+    };
+
+    const split = useMemo(() => {
+      if (!data) return { newFaces: [], lapsed: [] };
+      return splitRegulars(data.attendees, Date.now(), Math.max(14, Math.round(data.days / 3)), seenBefore);
+    }, [data, seenBefore]);
+    const found = useMemo(() => (data ? searchRegulars(data.attendees, query) : []), [data, query]);
+
+    const lapsedDays = data ? Math.max(14, Math.round(data.days / 3)) : 30;
+
+    return (
+      <div style={{ maxWidth: 460, margin: "0 auto" }}>
+        <BackButton c={c} onClick={() => setView("home")} />
+
+        <div style={{ textAlign: "center", margin: "6px 0 16px" }}>
+          <div style={{ fontFamily: "Fredoka, sans-serif", fontWeight: 700, fontSize: 24, color: c.ink }}>Regulars</div>
+          <div style={{ fontSize: 13, color: c.inkSoft, marginTop: 2 }}>Who keeps coming back, from Campfire check-ins.</div>
+        </div>
+
+        <Paper c={c} accent={c.blue} style={{ marginBottom: 14 }}>
+          <div style={{ fontSize: 11, fontWeight: 700, color: c.inkMute, letterSpacing: 0.5, textTransform: "uppercase", marginBottom: 8 }}>
+            How far back
+          </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            {REGULARS_WINDOWS.map(w => {
+              const picked = windowKey === w.key;
+              return (
+                <button key={w.key} onClick={() => setWindowKey(w.key)} style={{
+                  background: picked ? c.blue + "33" : "#fff",
+                  border: `2px solid ${picked ? c.blueDeep : c.paperEdge}`,
+                  borderRadius: 999, padding: "6px 13px", cursor: "pointer",
+                  fontFamily: "Fredoka, sans-serif", fontWeight: 700, fontSize: 12.5,
+                  color: picked ? c.blueDeep : c.inkSoft,
+                }}>{w.label}</button>
+              );
+            })}
+          </div>
+          <StickerBtn fill={c.blue} shadow={c.blueDeep} onClick={pull} disabled={loading}
+            style={{ width: "100%", marginTop: 12, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
+            {loading ? "Pulling…" : "Pull the numbers"}
+          </StickerBtn>
+          <div style={{ fontSize: 11.5, color: c.inkMute, marginTop: 8, lineHeight: 1.4 }}>
+            Pulled on demand and kept in memory only. Names are never written to the database, which is why this isn't on by default.
+          </div>
+          {error ? (
+            <div style={{ fontSize: 12.5, fontWeight: 700, color: c.strawDeep, marginTop: 10 }}>{error}</div>
+          ) : null}
+        </Paper>
+
+        {data ? (
+          <div>
+            <Paper c={c} accent={c.grassMid} style={{ marginBottom: 14 }}>
+              <div style={{ display: "flex", gap: 14, flexWrap: "wrap" }}>
+                {[
+                  { n: data.uniqueAttendees, l: "trainers" },
+                  { n: data.checkInTotal, l: "check-ins" },
+                  { n: data.eventCount, l: "events" },
+                ].map(s => (
+                  <div key={s.l} style={{ minWidth: 72 }}>
+                    <div style={{ fontSize: 22, fontWeight: 700, color: c.ink, fontVariantNumeric: "tabular-nums" }}>{s.n}</div>
+                    <div style={{ fontSize: 11.5, color: c.inkMute }}>{s.l}</div>
+                  </div>
+                ))}
+              </div>
+              <div style={{ fontSize: 11.5, color: c.inkMute, marginTop: 8 }}>
+                Last {data.days} days{data.eventCount === 0 ? " · nothing imported in this window" : ""}.
+              </div>
+            </Paper>
+
+            <Paper c={c} accent={c.sun} style={{ marginBottom: 14 }}>
+              <div style={{ fontSize: 11, fontWeight: 700, color: c.inkMute, letterSpacing: 0.5, textTransform: "uppercase", marginBottom: 8 }}>
+                Most check-ins
+              </div>
+              <RegularsList c={c} rows={data.attendees} accent={c.sunDeep}
+                trailingFor={r => `${r.count}×`}
+                emptyText="Nobody checked in during this window." />
+            </Paper>
+
+            <Paper c={c} accent={c.grassMid} style={{ marginBottom: 14 }}>
+              <div style={{ fontSize: 11, fontWeight: 700, color: c.inkMute, letterSpacing: 0.5, textTransform: "uppercase", marginBottom: 8 }}>
+                First time here
+              </div>
+              {seenBefore ? (
+                <RegularsList c={c} rows={split.newFaces} accent={c.grassDeep}
+                  trailingFor={r => regularsShortDate(r.firstAt)}
+                  emptyText="No first-timers in this window." />
+              ) : (
+                <div style={{ fontSize: 13, color: c.inkSoft }}>
+                  Needs the nightly stats cache to tell a genuine first-timer from someone who was last here a year ago. Run a fetch in Meetup Stats if this stays empty.
+                </div>
+              )}
+            </Paper>
+
+            <Paper c={c} accent={c.strawberry} style={{ marginBottom: 14 }}>
+              <div style={{ fontSize: 11, fontWeight: 700, color: c.inkMute, letterSpacing: 0.5, textTransform: "uppercase", marginBottom: 8 }}>
+                Gone quiet
+              </div>
+              <RegularsList c={c} rows={split.lapsed} accent={c.strawDeep}
+                trailingFor={r => `last ${regularsShortDate(r.lastAt)}`}
+                emptyText="Nobody who came regularly has dropped off." />
+              <div style={{ fontSize: 11.5, color: c.inkMute, marginTop: 8, lineHeight: 1.4 }}>
+                Came at least {REGULARS_LAPSED_MIN_VISITS} times in this window but not in the last {lapsedDays} days.
+              </div>
+            </Paper>
+
+            <Paper c={c} accent={c.purple}>
+              <div style={{ fontSize: 11, fontWeight: 700, color: c.inkMute, letterSpacing: 0.5, textTransform: "uppercase", marginBottom: 8 }}>
+                Look someone up
+              </div>
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Name or username"
+                style={{ width: "100%" }}
+              />
+              {query.trim() ? (
+                found.length === 0 ? (
+                  <div style={{ fontSize: 13, color: c.inkSoft, marginTop: 10 }}>Nobody by that name checked in during this window.</div>
+                ) : (
+                  <div style={{ marginTop: 10 }}>
+                    {found.slice(0, 8).map(r => (
+                      <div key={r.id} style={{ borderBottom: `1px dashed ${c.paperEdge}`, paddingBottom: 8, marginBottom: 8 }}>
+                        <RegularsRow c={c} rec={r} accent={c.purpleDeep} trailing={`${r.count}×`} />
+                        <div style={{ fontSize: 11.5, color: c.inkMute, marginTop: 4, lineHeight: 1.5 }}>
+                          {r.events.slice(0, 6).map(ev => `${regularsShortDate(ev.at)} ${ev.name}`).join(" · ")}
+                          {r.events.length > 6 ? ` · +${r.events.length - 6} more` : ""}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )
+              ) : null}
+            </Paper>
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
+  function RegularsQuickTile({ c, setView }) {
+    return (
+      <div onClick={() => setView("regulars")} style={{ cursor: "pointer" }}>
+        <Paper c={c} accent={c.grassMid} style={{ padding: "14px 10px", textAlign: "center" }}>
+          <IconBox emoji="🧑‍🤝‍🧑" bg={c.grassMid + "33"} border={c.grassDeep} size={36} fontSize={18} />
+          <div style={{ fontWeight: 700, fontSize: 12, color: c.ink, marginTop: 8 }}>Regulars</div>
+        </Paper>
+      </div>
+    );
+  }
+
   function AttendeeShell({ c, children, currentTool }) {
     const [gwSession, setGwSession] = useState(null);
     const [gcSession, setGcSession] = useState(null);
@@ -3325,6 +3710,7 @@
               <AnnouncementQuickTile c={c} setView={setView} />
               <PollQuickTile c={c} setView={setView} />
               <ScheduleQuickTile c={c} setView={setView} />
+              <RegularsQuickTile c={c} setView={setView} />
               <div onClick={() => setView("branding")} style={{ cursor: "pointer" }}>
                 <Paper c={c} accent={c.sun} style={{ padding: "14px 10px", textAlign: "center" }}>
                   <IconBox emoji="🎨" bg={c.sun + "33"} border={c.sunDeep} size={36} fontSize={18} />
@@ -3337,7 +3723,7 @@
                   <div style={{ fontWeight: 700, fontSize: 12, color: c.ink, marginTop: 8 }}>Meetup Stats</div>
                 </Paper>
               </div>
-              <div onClick={() => setView("passportsettings")} style={{ cursor: "pointer" }}>
+              <div onClick={() => setView("passportsettings")} style={{ cursor: "pointer", gridColumn: "1 / -1" }}>
                 <Paper c={c} accent={c.purple} style={{ padding: "14px 10px", textAlign: "center" }}>
                   <IconBox emoji="🏅" bg={c.purple + "33"} border={c.purpleDeep} size={36} fontSize={18} />
                   <div style={{ fontWeight: 700, fontSize: 12, color: c.ink, marginTop: 8 }}>Passport settings</div>
@@ -11147,7 +11533,7 @@
   // Bump this with every release so the live page always shows what's
   // actually deployed — no more guessing whether a paste went through,
   // or which version is live when reporting a field issue.
-  const APP_VERSION = "v2.28.0";
+  const APP_VERSION = "v2.29.0";
 
   function VersionFooter() {
     return (
@@ -11381,6 +11767,7 @@
     const showAnnouncements = view === "announcements" ? isHost : false;
     const showPoll = view === "poll" ? isHost : false;
     const showSchedule = view === "schedule" ? isHost : false;
+    const showRegulars = view === "regulars" ? isHost : false;
     const showMyPassport = view === "mypassport" ? !!authUser : false;
 
     return (
@@ -11405,6 +11792,7 @@
         {showAnnouncements ? <AnnouncementsSettings c={c} setView={setView} /> : null}
         {showPoll ? <PollSettings c={c} setView={setView} /> : null}
         {showSchedule ? <ScheduleSettings c={c} setView={setView} /> : null}
+        {showRegulars ? <RegularsApp c={c} setView={setView} /> : null}
         {showMyPassport ? <MyPassport setView={setView} c={c} authUser={authUser} /> : null}
         <DiagnosticsPanel enabled={showDiagnostics} />
         <VersionFooter />

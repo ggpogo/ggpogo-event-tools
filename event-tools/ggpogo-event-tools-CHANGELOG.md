@@ -475,3 +475,20 @@ Rows can be tagged to a tool, which renders as a small chip. The tag is delibera
 **Firebase rules change — yes.** New `sc:items` and `sc:meta`, both public read and host write, plus host-only `sc:templates`.
 
 Verified: no raw `&&`, no raw `@` in strings, no native `confirm()`, Babel still pinned at 7.29.7, a real `@babel/preset-react` transform of the extracted script block succeeds and its output parses, and 50 assertions against the schedule logic extracted from the delivered file all pass. Those cover clock parsing and its rejections, midnight wrapping in both directions, sorting with stable ordering for rows at the same minute, a row exactly at the current minute counting as upcoming rather than past, the all-finished and nothing-started ends, and the template round trip at the original start time, an earlier one, a later one and one that pushes rows past midnight. The card was then rendered in four states in a real browser against a frozen clock, with no page errors.
+
+### v2.29.0 — Regulars
+Host-only. Who keeps coming back, who turned up for the first time, and who used to be a regular and has gone quiet. The last of the four features picked after the December roadmap, bar the check-in raffle itself.
+
+**Two sources, for a reason.** Everything on screen comes from a windowed fetch of Campfire events *with* names, over 30, 90 or 180 days. Pulling all 552 events with names is 10.5 MB and about three seconds, which is not something to drop on a phone at a meetup; 90 days is 43 events and 1.4 MB. First-timer detection then reads `stats:cache`, which the nightly Worker already writes and which holds member ids without names. That cache is the only way to tell a genuine first-timer from someone whose last visit was a year ago, and using it costs nothing because it is already there.
+
+**Names are held in memory and never written back.** `stats:cache` deliberately strips usernames and display names, and this screen does not undo that. The pull is on demand rather than on load for the same reason.
+
+**"Gone quiet" is measured inside the chosen window**, not against all time. Judging it against all time would need names for people who have not been here in months, and those names live only in a much larger pull. Someone qualifies by having come at least three times in the window and not at all in the last third of it.
+
+**Only `CHECKED_IN` counts.** An RSVP that never showed up is not attendance, and counting it would quietly inflate every number on the screen.
+
+Includes a name lookup that shows which events someone attended, matching on display name or username. It deliberately does not match on member id, so the Campfire ids never become searchable.
+
+**No Firebase rules change and no new paths.** It reads `stats:settings` and `stats:cache`, which already exist and are already host-only. Quick Links is now seven tiles, with Passport settings spanning the last row.
+
+Verified: no raw `&&`, no raw `@` in strings, no native `confirm()`, Babel still pinned at 7.29.7, a real `@babel/preset-react` transform of the extracted script block succeeds and its output parses, and 40 assertions against the regulars logic extracted from the delivered file all pass. Those cover ACCEPTED and DECLINED never counting as attendance, null events and members, a member with no id, unparseable event times, a blank display name being filled in from a later event, the seen-before set ignoring accepted-only and in-window check-ins, an active regular not being flagged as lapsed, a one-visit attendee not counting as a regular, and search being case-insensitive across name and username while never matching on member id.
