@@ -756,3 +756,39 @@ This is also why there is no rules change in this release. The screen reads `sta
 - `ggpogo-event-tools-engineering-breakdown.md` — this section.
 
 No Firebase rules change.
+
+---
+
+## Session: 2026-12-26 (same day) — Raffle from Campfire check-ins (v2.30.0)
+
+The last of the four, and the first one that modifies a tool already relied on at events rather than adding one alongside. The whole design is shaped by that: the QR path is untouched, "QR sign-up only" reproduces the old behaviour exactly, and a session created before this version resolves to it because `entrySource` is absent.
+
+### The duplicate problem is the feature
+
+Pulling check-ins is twenty lines. What takes thought is that in Both mode a person can enter twice, once via Campfire and once via the QR, and nothing links a Campfire member id to a device fingerprint. There is no identity to match on.
+
+Three options were considered. Accepting it silently was rejected: it hands double odds to whoever happened to do both things, which is arbitrary and invisible. Changing the attendee claim flow to let someone claim an existing Campfire entry was rejected as too risky to the one path that must not break, and it is the path that broke in v2.21.1. What shipped is name matching on the normalised string, plus a visible warning when it fails.
+
+Matching is deliberately conservative. `normalizeEntrantName` strips case, spacing and punctuation, so "AshK", "ash k" and "Ash-K!" collapse together, but two genuinely different names are never merged. Wrongly removing someone from a draw is a worse failure than showing the host a warning, so the tie-break always favours leaving both rows and telling the host.
+
+`planCheckInEntrants` is pure and returns the plan without writing anything, which is what let all of this be tested offline: re-pulls skipping by Campfire id, QR entries skipped by name, different names surviving, blank names blocking nobody, two Campfire members sharing a display name adding once, and the same member appearing twice in one payload.
+
+### Entrant ids
+
+`campfireEntrantId` derives the key from the Campfire member id, stripping the characters Firebase forbids in keys. Stability is the point: pulling again as more people arrive must add only the new ones, and a key derived from the member id gives that for free without reading the existing pool for identity.
+
+### Bonus entries reuse what exists
+
+"Regulars get better odds" is implemented as `extraEntries`, which the Giveaway has honoured since v2.12.3 and which `buildWeightedPool` already expands. Counts come from `stats:cache`, which carries member ids and no names, so the feature costs one extra read and no additional fetch. It is off by default, because weighting a raffle is a decision rather than a default.
+
+### What could not be verified here
+
+The pull itself needs a live giveaway session with a Campfire event attached, and starting one creates state attendees would see. The entry-source picker on the setup screen can be checked without creating anything, and was. The pull path's logic is covered by the offline assertions; its network behaviour is the same `/events?events=` call already verified against the proxy earlier today, including the club lock.
+
+### Files touched
+
+- `event-tools/event-tools.html` — `APP_VERSION` v2.29.0 → v2.30.0; `GIVEAWAY_ENTRY_SOURCES`, `campfireEntrantId`, `normalizeEntrantName`, `regularsBonusEntries`, `checkInCountsByMember`, `planCheckInEntrants`, `duplicateEntrantGroups`, `entrantSourceLabel`; `CampfireCheckInPull` and `DuplicateEntrantWarning` mounted in `GiveawaySession`; `entrySource` on `gw:session` and its picker in setup; `source` and `campfireId` added to the `entrantsObjToArray` whitelist, without which they would have been silently dropped from local state; source chip in the host entrant list; Regulars lists capped at 100.
+- `event-tools/ggpogo-event-tools-CHANGELOG.md` — v2.30.0 entry.
+- `ggpogo-event-tools-engineering-breakdown.md` — this section.
+
+No Firebase rules change.

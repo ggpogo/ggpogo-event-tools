@@ -1,24 +1,31 @@
 <!--
-  v2.29.0 - Regulars
-  Host-only. Who keeps coming back, who turned up for the first time,
-  and who used to be a regular and has gone quiet. All from Campfire
-  check-ins, which the app already pulls for Meetup Stats.
-  - Pulled on demand over a 30, 90 or 180 day window, and kept in
-    memory only. Names are never written to the database. The all-time
-    pull with names is 10.5 MB, which is not something to drop on a
-    phone; 90 days is 1.4 MB.
-  - First-timer detection reads stats:cache, which the nightly Worker
-    already writes and which holds member ids without names. That is
-    the only way to tell a genuine first-timer from someone whose last
-    visit was a year ago, and it costs nothing extra.
-  - "Gone quiet" is measured inside the chosen window on purpose.
-    Judging it against all time would need names for people who have
-    not been here in months, and those live only in a much larger pull.
-  - Only CHECKED_IN counts. An RSVP that never showed up is not
-    attendance.
-  - Includes a name lookup showing which events someone attended.
-  - No new Firebase paths and no rules change: it reads stats:settings
-    and stats:cache, which already exist and are already host-only.
+  v2.30.0 - Raffle from Campfire check-ins
+  The Giveaway can now draw from the people Campfire says checked in,
+  so a raffle needs nobody to scan anything.
+  - At session setup, pick who gets entered: Both (the default), check-
+    ins only, or QR sign-up only. "QR sign-up only" is exactly how the
+    Giveaway worked before, and a session started before this version
+    behaves that way too.
+  - During the session, "Pull check-ins into the draw" reads the live
+    Campfire roster for the attached event. Pull again as people
+    arrive; anyone already in is skipped.
+  - Uses the live endpoint, which reads Campfire there and then rather
+    than Topi's hourly copy, so a draw sees the room as it is.
+  - Optional: include people marked "going" as well as checked in, and
+    give regulars extra entries (+1 per 5 check-ins in the last 90 days,
+    up to +3, read from the nightly stats cache).
+  - DUPLICATES. In Both mode one person can arrive twice, once by
+    check-in and once by QR. Nothing links a Campfire member id to a
+    device, so they are matched on name with case and punctuation
+    removed, which catches the usual case. Where it doesn't, the host
+    gets a duplicate warning rather than a silently doubled chance.
+  - Pulled entrants carry a Campfire chip in the list so a double entry
+    is visible at a glance. Bonus entries, no-show and re-rolls all work
+    on them exactly as on QR entrants.
+  - Also: the Regulars lists now cap at 100 rows. A 90 day window holds
+    around 1,500 trainers and "see all" would have rendered every one.
+  - No Firebase rules change. These are host writes to gw:entrants,
+    which authenticated users could already make.
 -->
 <div id="ggpogo-event-tools-root" style="min-height: 100vh; width: 100%;"></div>
 
@@ -1058,6 +1065,9 @@
       // keyed by prize id, keeping them eligible for the rest.
       noShow: !!v.noShow, noShowAt: v.noShowAt || null,
       noShowPrizeIds: v.noShowPrizeIds || null,
+      // v2.30.0: where this entry came from. Absent means the QR flow,
+      // which is every entry made before this version existed.
+      source: v.source || null, campfireId: v.campfireId || null,
     }));
   }
 
@@ -2770,6 +2780,12 @@
   const REGULARS_PROXY_FALLBACK = "https://ggpogo-campfire-proxy.nianiiki14.workers.dev";
   const REGULARS_LAPSED_MIN_VISITS = 3;
   const REGULARS_LIST_PREVIEW = 10;
+  // A 90 day window turns out to hold around 1,500 distinct trainers, so
+  // "see all" has to stop somewhere. The lists are sorted by the thing
+  // that matters (most visits, most recent first visit, longest absent),
+  // and the tail is people who came once, so a cap costs nothing useful
+  // and avoids dropping several thousand rows into a phone on one tap.
+  const REGULARS_LIST_MAX = 100;
 
   const REGULARS_WINDOWS = [
     { key: "30", label: "30 days", days: 30 },
@@ -2907,7 +2923,8 @@
     if (rows.length === 0) {
       return <div style={{ fontSize: 13, color: c.inkSoft }}>{emptyText}</div>;
     }
-    const shown = showAll ? rows : rows.slice(0, REGULARS_LIST_PREVIEW);
+    const capped = Math.min(rows.length, REGULARS_LIST_MAX);
+    const shown = showAll ? rows.slice(0, capped) : rows.slice(0, REGULARS_LIST_PREVIEW);
     return (
       <div>
         {shown.map(r => <RegularsRow key={r.id} c={c} rec={r} accent={accent} trailing={trailingFor(r)} />)}
@@ -2915,7 +2932,14 @@
           <button onClick={() => setShowAll(!showAll)} style={{
             background: "transparent", border: "none", padding: "6px 0 0", cursor: "pointer",
             fontFamily: "Fredoka, sans-serif", fontWeight: 700, fontSize: 12, color: accent,
-          }}>{showAll ? "Show fewer" : `See all ${rows.length} ›`}</button>
+          }}>{showAll ? "Show fewer" : `See top ${capped} ›`}</button>
+        ) : null}
+        {showAll ? (
+          rows.length > REGULARS_LIST_MAX ? (
+            <div style={{ fontSize: 11.5, color: c.inkMute, marginTop: 6 }}>
+              Showing the top {REGULARS_LIST_MAX} of {rows.length}. Use the lookup below to find anyone else.
+            </div>
+          ) : null
         ) : null}
       </div>
     );
@@ -3126,6 +3150,303 @@
           <div style={{ fontWeight: 700, fontSize: 12, color: c.ink, marginTop: 8 }}>Regulars</div>
         </Paper>
       </div>
+    );
+  }
+
+  // ───────────────────────────────────────────────────────────
+  // CHECK-IN RAFFLE (v2.30.0) — host only
+  //
+  // Pulls the people who have checked in on Campfire into the giveaway
+  // pool, so a raffle can be drawn without anybody scanning anything.
+  // The QR flow is untouched: a session set up the old way behaves
+  // exactly as it did.
+  //
+  // THE DUPLICATE PROBLEM. In "both" mode a person can arrive twice:
+  // once because Campfire says they checked in, once because they
+  // scanned the QR. Nothing links a Campfire member id to a device
+  // fingerprint, so the two entries cannot be matched automatically on
+  // identity. They are matched on NAME instead, normalised, which
+  // catches the common case where someone's Campfire display name is
+  // the trainer name they type in. Where it doesn't catch them, the
+  // host sees a duplicate warning rather than a silently doubled
+  // chance, because a raffle that quietly favours people who did both
+  // things is worse than one that asks the host to delete a row.
+  //
+  // Entrant ids for pulled people are derived from the Campfire member
+  // id, so pulling again as more people arrive adds the new ones
+  // without duplicating anyone already in.
+  //
+  // No Firebase rules change: these are host writes to gw:entrants,
+  // which already allows anything from an authenticated user.
+  // ───────────────────────────────────────────────────────────
+  const GIVEAWAY_ENTRY_SOURCES = [
+    { key: "both", label: "Both", blurb: "Check-ins fill the pool, the QR catches anyone Campfire missed." },
+    { key: "checkin", label: "Check-ins only", blurb: "Nobody scans anything. People who don't check in can't win." },
+    { key: "qr", label: "QR sign-up only", blurb: "How it has always worked. Nothing is pulled from Campfire." },
+  ];
+
+  const REGULARS_BONUS_PER = 5;
+  const REGULARS_BONUS_MAX = 3;
+
+  function campfireEntrantId(memberId) {
+    const safe = String(memberId || "").replace(/[.$#\[\]\/]/g, "_");
+    return `cf_${safe}`;
+  }
+
+  // Names are compared with punctuation, spacing and case removed, so
+  // "AshK", "ash k" and "Ash-K" are treated as the same person.
+  function normalizeEntrantName(name) {
+    return String(name || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  }
+
+  // Pure: how many bonus entries turning up often is worth.
+  function regularsBonusEntries(visitCount, per, max) {
+    if (!Number.isFinite(visitCount)) return 0;
+    if (visitCount <= 0) return 0;
+    const n = Math.floor(visitCount / per);
+    if (n <= 0) return 0;
+    return n > max ? max : n;
+  }
+
+  // Pure: per-member check-in counts out of stats:cache, which holds
+  // member ids and statuses but no names.
+  function checkInCountsByMember(cacheEvents, sinceMs) {
+    const counts = new Map();
+    for (const e of cacheEvents || []) {
+      if (!e) continue;
+      if (sinceMs) {
+        const t = e.time ? Date.parse(e.time) : NaN;
+        if (!Number.isFinite(t)) continue;
+        if (t < sinceMs) continue;
+      }
+      for (const m of e.members || []) {
+        if (!m) continue;
+        if (m.rsvp_status !== "CHECKED_IN") continue;
+        if (!m.id) continue;
+        const id = String(m.id);
+        counts.set(id, (counts.get(id) || 0) + 1);
+      }
+    }
+    return counts;
+  }
+
+  // Pure: work out who a pull would add, who it would skip and why.
+  // Nothing is written here, so the host can be shown the outcome
+  // before it happens and the whole thing can be tested offline.
+  function planCheckInEntrants(members, existingEntrants, opts) {
+    const includeAccepted = opts ? opts.includeAccepted === true : false;
+    const counts = opts ? opts.counts : null;
+    const bonusOn = opts ? opts.bonusOn === true : false;
+    const existing = existingEntrants || [];
+    const existingIds = new Set(existing.map(e => e.id));
+    const existingNames = new Set(existing.map(e => normalizeEntrantName(e.name)).filter(Boolean));
+    const toAdd = [];
+    const seen = new Set();
+    let checkedIn = 0;
+    let accepted = 0;
+    let alreadyIn = 0;
+    let matchedByName = 0;
+    for (const m of members || []) {
+      if (!m) continue;
+      const status = m.rsvp_status;
+      if (status === "CHECKED_IN") checkedIn++;
+      if (status === "ACCEPTED") accepted++;
+      const wanted = status === "CHECKED_IN" ? true : (includeAccepted ? status === "ACCEPTED" : false);
+      if (!wanted) continue;
+      const memberId = m.id ? String(m.id) : "";
+      if (!memberId) continue;
+      if (seen.has(memberId)) continue;
+      seen.add(memberId);
+      const id = campfireEntrantId(memberId);
+      if (existingIds.has(id)) { alreadyIn++; continue; }
+      const display = m.display_name ? String(m.display_name).trim() : "";
+      const uname = m.username ? String(m.username).trim() : "";
+      const name = display ? display : (uname ? uname : "Unnamed trainer");
+      const norm = normalizeEntrantName(name);
+      // Someone who already signed up by QR under this name is already
+      // in the draw. Adding them again would double their chances.
+      if (norm) { if (existingNames.has(norm)) { matchedByName++; continue; } }
+      if (norm) existingNames.add(norm);
+      const visits = counts ? (counts.get(memberId) || 0) : 0;
+      const extraEntries = bonusOn ? regularsBonusEntries(visits, REGULARS_BONUS_PER, REGULARS_BONUS_MAX) : 0;
+      toAdd.push({ id, name, extraEntries, campfireId: memberId, visits });
+    }
+    return { toAdd, checkedIn, accepted, alreadyIn, matchedByName };
+  }
+
+  // Pure: entrants sharing a normalised name, which in "both" mode means
+  // one person probably got in twice.
+  function duplicateEntrantGroups(entrants) {
+    const byName = new Map();
+    for (const e of entrants || []) {
+      const n = normalizeEntrantName(e.name);
+      if (!n) continue;
+      if (!byName.has(n)) byName.set(n, []);
+      byName.get(n).push(e);
+    }
+    const groups = [];
+    for (const [, list] of byName) { if (list.length > 1) groups.push(list); }
+    return groups;
+  }
+
+  function entrantSourceLabel(e) {
+    if (!e) return "";
+    if (e.source === "campfire") return "Campfire";
+    return "";
+  }
+
+  function CampfireCheckInPull({ c, session, entrants }) {
+    const [settings, setSettings] = useState(null);
+    const [includeAccepted, setIncludeAccepted] = useState(false);
+    const [bonusOn, setBonusOn] = useState(false);
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState("");
+    const [result, setResult] = useState(null);
+    const [cacheMissing, setCacheMissing] = useState(false);
+
+    useEffect(() => {
+      (async () => {
+        const s = await FB.get("stats:settings");
+        setSettings(s || {});
+      })();
+    }, []);
+
+    const eventId = session ? (session.eventId ? String(session.eventId) : "") : "";
+    const entrySource = session ? (session.entrySource ? session.entrySource : "qr") : "qr";
+    if (entrySource === "qr") return null;
+
+    const clubId = settings ? (settings.clubId ? settings.clubId : REGULARS_CLUB_ID_FALLBACK) : "";
+    const proxyBase = settings ? (settings.proxyBase != null ? settings.proxyBase : REGULARS_PROXY_FALLBACK) : "";
+
+    const pull = async () => {
+      if (!eventId) { setError("This session has no Campfire event attached, so there is nothing to pull."); return; }
+      setBusy(true);
+      setError("");
+      setResult(null);
+      setCacheMissing(false);
+      try {
+        // The live endpoint: for an event that has not finished this
+        // reads Campfire there and then, rather than Topi's hourly copy.
+        const params = new URLSearchParams({ events: eventId });
+        const base = proxyBase ? proxyBase : "https://cmpf-tools.de/api";
+        const res = await fetch(`${base}/events?${params.toString()}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        if (!Array.isArray(data)) throw new Error("Unexpected response");
+        const members = data.length > 0 ? (data[0].members || []) : [];
+
+        let counts = null;
+        if (bonusOn) {
+          const cache = await FB.get("stats:cache");
+          const cacheEvents = cache ? (cache.events || []) : [];
+          if (cacheEvents.length === 0) setCacheMissing(true);
+          counts = checkInCountsByMember(cacheEvents, Date.now() - 90 * 86400000);
+        }
+
+        const plan = planCheckInEntrants(members, entrants, { includeAccepted, counts, bonusOn });
+        if (plan.toAdd.length > 0) {
+          const updates = {};
+          const now = Date.now();
+          for (const p of plan.toAdd) {
+            updates[`gw:entrants/${p.id}`] = {
+              name: p.name,
+              fp: null,
+              enteredAt: now,
+              won: false,
+              extraEntries: p.extraEntries,
+              source: "campfire",
+              campfireId: p.campfireId,
+            };
+          }
+          const ok = await FB.update(updates);
+          if (!ok) throw new Error("write failed");
+        }
+        setResult({ added: plan.toAdd.length, checkedIn: plan.checkedIn, accepted: plan.accepted, alreadyIn: plan.alreadyIn, matchedByName: plan.matchedByName, at: Date.now() });
+      } catch (e) {
+        setError("Couldn't reach Campfire through the proxy. Try again, or check the proxy setting in Meetup Stats.");
+      }
+      setBusy(false);
+    };
+
+    const toggleStyle = (on) => ({
+      background: on ? c.grassMid + "33" : "#fff",
+      border: `2px solid ${on ? c.grassDeep : c.paperEdge}`,
+      borderRadius: 999, padding: "6px 12px", cursor: "pointer",
+      fontFamily: "Fredoka, sans-serif", fontWeight: 700, fontSize: 12,
+      color: on ? c.grassDeep : c.inkSoft,
+    });
+
+    return (
+      <Paper c={c} accent={c.grassMid} style={{ marginBottom: 16 }}>
+        <div style={{ fontWeight: 700, fontSize: 15, color: c.ink, marginBottom: 2 }}>Campfire check-ins</div>
+        <div style={{ fontSize: 12, color: c.inkSoft, marginBottom: 10 }}>
+          {session.eventName ? session.eventName : "the attached event"}
+        </div>
+
+        {!eventId ? (
+          <div style={{ fontSize: 13, color: c.strawDeep, fontWeight: 600 }}>
+            No Campfire event was picked when this session started, so there is nothing to pull from.
+          </div>
+        ) : (
+          <div>
+            <div style={{ display: "flex", gap: 7, flexWrap: "wrap", marginBottom: 10 }}>
+              <button onClick={() => setIncludeAccepted(!includeAccepted)} style={toggleStyle(includeAccepted)}>
+                {includeAccepted ? "Including 'going'" : "Checked in only"}
+              </button>
+              <button onClick={() => setBonusOn(!bonusOn)} style={toggleStyle(bonusOn)}>
+                {bonusOn ? "Regulars get extra entries" : "Everyone gets one entry"}
+              </button>
+            </div>
+            <div style={{ fontSize: 11.5, color: c.inkMute, marginBottom: 10, lineHeight: 1.4 }}>
+              {bonusOn
+                ? `+1 entry per ${REGULARS_BONUS_PER} check-ins in the last 90 days, up to +${REGULARS_BONUS_MAX}. Read from the nightly stats cache.`
+                : "Pull again as more people arrive. Anyone already in is skipped, by Campfire id and by name."}
+            </div>
+
+            <StickerBtn fill={c.grassMid} shadow={c.grassDeep} onClick={pull} disabled={busy}
+              style={{ width: "100%", display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
+              {busy ? "Pulling…" : "Pull check-ins into the draw"}
+            </StickerBtn>
+
+            {error ? (
+              <div style={{ fontSize: 12.5, fontWeight: 700, color: c.strawDeep, marginTop: 10 }}>{error}</div>
+            ) : null}
+            {cacheMissing ? (
+              <div style={{ fontSize: 12, color: c.sunDeep, fontWeight: 600, marginTop: 8 }}>
+                No stats cache yet, so nobody earned extra entries. Run a fetch in Meetup Stats first.
+              </div>
+            ) : null}
+            {result ? (
+              <div style={{ fontSize: 12.5, color: c.inkSoft, marginTop: 10, lineHeight: 1.5 }}>
+                <b style={{ color: c.grassDeep }}>Added {result.added}.</b>{" "}
+                {result.checkedIn} checked in on Campfire
+                {includeAccepted ? `, ${result.accepted} marked going` : ""}.
+                {result.alreadyIn > 0 ? ` ${result.alreadyIn} already pulled.` : ""}
+                {result.matchedByName > 0 ? ` ${result.matchedByName} already signed up by QR under the same name.` : ""}
+              </div>
+            ) : null}
+          </div>
+        )}
+      </Paper>
+    );
+  }
+
+  function DuplicateEntrantWarning({ c, entrants }) {
+    const groups = duplicateEntrantGroups(entrants);
+    if (groups.length === 0) return null;
+    return (
+      <Paper c={c} accent={c.sun} style={{ marginBottom: 16 }}>
+        <div style={{ fontWeight: 700, fontSize: 14, color: c.ink, marginBottom: 4 }}>
+          {groups.length === 1 ? "One name appears twice" : `${groups.length} names appear more than once`}
+        </div>
+        <div style={{ fontSize: 12.5, color: c.inkSoft, lineHeight: 1.45 }}>
+          Usually the same person pulled from Campfire and also signed up by QR, which would double their chances. Remove whichever row you don't want, down in the entrant list.
+        </div>
+        <div style={{ fontSize: 12.5, color: c.ink, marginTop: 8, fontWeight: 700, lineHeight: 1.6 }}>
+          {groups.slice(0, 6).map(g => g[0].name).join(" · ")}
+          {groups.length > 6 ? ` · +${groups.length - 6} more` : ""}
+        </div>
+      </Paper>
     );
   }
 
@@ -7494,6 +7815,11 @@
     // auto-revert on expiry (host decides whether to re-roll), per
     // explicit product decision.
     const [claimWindowMinutes, setClaimWindowMinutes] = useState(0);
+    // v2.30.0: where entrants come from. Defaults to "both" so a new
+    // session picks up Campfire check-ins without the host remembering
+    // to switch it, while the QR keeps working for anyone Campfire
+    // missed. Set it to "qr" for the pre-v2.30.0 behaviour.
+    const [entrySource, setEntrySource] = useState("both");
 
     // v2.13.8: drawing time + location, set once per session (applies to
     // every winner drawn that session, same scope as the claim timer).
@@ -7686,6 +8012,10 @@
         id: sessId, startedAt: Date.now(), currentPrizeId: null, draws: null,
         eventId: selectedEventId || null,
         eventName: selectedEventName || null,
+        // v2.30.0: where entrants come from. "qr" is the original
+        // behaviour and is what an older session resolves to, since the
+        // field is absent there.
+        entrySource: entrySource || "both",
         // v2.13.7: 0 means unlimited claim time (no timer shown to
         // winners). Any positive number is the number of minutes a
         // winner has before the host may choose to re-roll.
@@ -7879,6 +8209,36 @@
               )}
               {selectedEventName ? (
                 <div style={{ fontSize: 11, color: c.purple, fontWeight: 600, marginTop: 6 }}>This session will be linked to: {selectedEventName}</div>
+              ) : null}
+            </Paper>
+
+            {/* Where entrants come from (v2.30.0). Only meaningful when a
+                Campfire event is attached, so it says so when one isn't. */}
+            <Paper c={c} accent={c.grassMid} style={{ marginBottom: 16, padding: "14px 16px" }}>
+              <div style={{ fontSize: 12, fontWeight: 700, color: c.inkSoft, marginBottom: 8 }}>Who gets entered</div>
+              <div style={{ display: "flex", gap: 7, flexWrap: "wrap" }}>
+                {GIVEAWAY_ENTRY_SOURCES.map(src => {
+                  const picked = entrySource === src.key;
+                  return (
+                    <button key={src.key} onClick={() => setEntrySource(src.key)} style={{
+                      background: picked ? c.grassMid + "33" : "#fff",
+                      border: `2px solid ${picked ? c.grassDeep : c.paperEdge}`,
+                      borderRadius: 999, padding: "6px 12px", cursor: "pointer",
+                      fontFamily: "Fredoka, sans-serif", fontWeight: 700, fontSize: 12.5,
+                      color: picked ? c.grassDeep : c.inkSoft,
+                    }}>{src.label}</button>
+                  );
+                })}
+              </div>
+              <div style={{ fontSize: 11, color: c.inkMute, marginTop: 6, lineHeight: 1.4 }}>
+                {(GIVEAWAY_ENTRY_SOURCES.find(x => x.key === entrySource) || GIVEAWAY_ENTRY_SOURCES[0]).blurb}
+              </div>
+              {entrySource !== "qr" ? (
+                selectedEventId ? null : (
+                  <div style={{ fontSize: 11.5, color: c.sunDeep, fontWeight: 600, marginTop: 6, lineHeight: 1.4 }}>
+                    Pick a Campfire event above, otherwise there is nothing to pull check-ins from and this falls back to QR sign-up.
+                  </div>
+                )
               ) : null}
             </Paper>
 
@@ -8829,6 +9189,10 @@
           ) : null) : null}
         </Paper>
 
+        {/* v2.30.0: Campfire check-ins, and the duplicate they can create */}
+        <CampfireCheckInPull c={c} session={session} entrants={entrants} />
+        <DuplicateEntrantWarning c={c} entrants={entrants} />
+
         {/* Add entrant manually */}
         <Paper c={c} accent={c.blue} style={{ marginBottom: 16 }}>
           <div style={{ fontWeight: 700, fontSize: 15, color: c.ink, marginBottom: 10 }}>Add Entrant Manually</div>
@@ -8870,6 +9234,13 @@
                     <span style={{ flexShrink: 0, minWidth: 28, height: 24, background: c.paperEdge, borderRadius: 8, display: "inline-flex", alignItems: "center", justifyContent: "center", fontSize: 11, fontWeight: 700, color: c.inkSoft }}>#{idx + 1}</span>
                     {/* Name */}
                     <span style={{ fontWeight: 600, color: c.ink, flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{e.name}</span>
+                    {/* v2.30.0: where this entry came from, so a duplicate
+                        is identifiable at a glance. QR entries carry no
+                        chip, since that is the default and labelling every
+                        row would be noise. */}
+                    {entrantSourceLabel(e) ? (
+                      <span style={{ flexShrink: 0, background: c.grassMid + "33", color: c.grassDeep, fontSize: 10.5, fontWeight: 700, padding: "2px 7px", borderRadius: 8, letterSpacing: 0.3 }}>{entrantSourceLabel(e)}</span>
+                    ) : null}
                     {/* Bonus entries pill */}
                     {e.extraEntries > 0 ? (
                       <span style={{ flexShrink: 0, background: c.sun + "33", color: c.sunDeep, fontSize: 11, fontWeight: 700, padding: "2px 8px", borderRadius: 8, letterSpacing: 0.5 }}>+{e.extraEntries} bonus</span>
@@ -11533,7 +11904,7 @@
   // Bump this with every release so the live page always shows what's
   // actually deployed — no more guessing whether a paste went through,
   // or which version is live when reporting a field issue.
-  const APP_VERSION = "v2.29.0";
+  const APP_VERSION = "v2.30.0";
 
   function VersionFooter() {
     return (

@@ -492,3 +492,26 @@ Includes a name lookup that shows which events someone attended, matching on dis
 **No Firebase rules change and no new paths.** It reads `stats:settings` and `stats:cache`, which already exist and are already host-only. Quick Links is now seven tiles, with Passport settings spanning the last row.
 
 Verified: no raw `&&`, no raw `@` in strings, no native `confirm()`, Babel still pinned at 7.29.7, a real `@babel/preset-react` transform of the extracted script block succeeds and its output parses, and 40 assertions against the regulars logic extracted from the delivered file all pass. Those cover ACCEPTED and DECLINED never counting as attendance, null events and members, a member with no id, unparseable event times, a blank display name being filled in from a later event, the seen-before set ignoring accepted-only and in-window check-ins, an active regular not being flagged as lapsed, a one-visit attendee not counting as a regular, and search being case-insensitive across name and username while never matching on member id.
+
+### v2.30.0 — Raffle from Campfire check-ins
+The Giveaway can now draw from the people Campfire says checked in, so a raffle needs nobody to scan anything. The last of the features agreed after the December roadmap.
+
+**The old behaviour is still there and still the fallback.** At setup the host picks who gets entered: Both, check-ins only, or QR sign-up only. "QR sign-up only" is exactly how the Giveaway has always worked, and a session started before this version resolves to it, because the field is simply absent there. Nothing about the attendee QR flow changed.
+
+**Both is the default**, so a new session picks up check-ins without the host remembering to switch anything, while the QR still catches whoever Campfire missed.
+
+**The pull uses the live endpoint.** `GET /events?events={id}` reads Campfire there and then for an event that has not finished, rather than Topi's hourly copy, so a draw sees the room as it is. The host pulls again as people arrive; anyone already in is skipped.
+
+**Duplicates were the real design problem.** In Both mode one person can arrive twice: once because Campfire says they checked in, once because they scanned the QR. Nothing links a Campfire member id to a device fingerprint, so the two cannot be matched on identity. They are matched on name instead, with case, spacing and punctuation removed, which catches the ordinary case where a Campfire display name is the trainer name someone types. Where it does not catch them, the host gets a duplicate warning naming the people involved.
+
+That choice is deliberate. A raffle that quietly gives double odds to whoever happened to do both things is worse than one that asks the host to delete a row, because the first failure is invisible and the second is not. Matching is also conservative on purpose: two genuinely different names are never merged, since wrongly removing someone from a draw is worse than showing a warning.
+
+**Optional extras.** People marked "going" can be included alongside those checked in, off by default. And regulars can be given extra entries: +1 per 5 check-ins in the last 90 days, capped at +3, read from the nightly stats cache with no extra fetch. That reuses the Giveaway's existing bonus-entry weighting, so draws and re-rolls already honour it.
+
+Pulled entrants carry a Campfire chip in the host's entrant list so a double entry is visible at a glance. QR entries carry no chip, since labelling every row would be noise. No-show, bonus adjustment, removal and re-rolls all work on pulled entrants exactly as on typed ones.
+
+**Also in this release:** the Regulars lists now cap at 100 rows. The first real pull returned 1,516 trainers over 90 days, and "see all" would have rendered every one of them on a tap.
+
+**No Firebase rules change.** Pulled entrants are host writes to `gw:entrants`, which authenticated users could already make.
+
+Verified: no raw `&&`, no raw `@` in strings, no native `confirm()`, Babel still pinned at 7.29.7, a real `@babel/preset-react` transform of the extracted script block succeeds and its output parses, and 60 assertions against the raffle logic extracted from the delivered file all pass. Those cover entrant ids being Firebase-legal and stable across pulls, name normalising, bonus thresholds and the cap, cache counts ignoring ACCEPTED and respecting the window, DECLINED never entering a draw, re-pulls skipping by Campfire id, QR entries skipped by name across case and spacing, genuinely different names deliberately not merged, a blank QR name blocking nobody, two Campfire members sharing a display name adding only once, the same member appearing twice in one payload, members with no id, and blank display names falling back to username and then to a placeholder.
