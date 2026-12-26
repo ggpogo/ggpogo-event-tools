@@ -454,3 +454,24 @@ Closing a poll keeps the result on screen so people can see how it landed. Clear
 **Firebase rules change — yes.** New `pl:session`, `pl:options`, `pl:counts` and `pl:votes`.
 
 Verified: no raw `&&`, no raw `@` in strings, no native `confirm()`, Babel still pinned at 7.29.7, a real `@babel/preset-react` transform of the extracted script block succeeds and its output parses, and 47 assertions against the poll logic extracted from the delivered file all pass, covering option ordering, missing and negative and non-numeric counts, stray counts for options that no longer exist, percentage rounding including thirds that sum to 99, tie detection, stale votes from a previous poll, duplicate and whitespace-only answers, and every combination of open, closed, voted and not voted. The card was then rendered in all four states in a real browser against a stubbed Firebase, with no page errors.
+
+### v2.28.0 — Schedule
+What's on tonight, shown to everyone on the page. The third of the four features picked after the December roadmap.
+
+**A card, not a run-of-show tool.** Rows of time plus label, built fresh each meetup and cleared when it's over. This was chosen over a standing weekly schedule because of how each one fails. A per-event card can only fail by being absent, which attendees read correctly as "no schedule today". A standing template fails by being confidently wrong, quietly, and at a prize table that costs more than silence does.
+
+**Attendees see the next two items**, with the next one marked and past rows greyed out, and a "see all" for the rest. It re-reads the clock every 30 seconds, because otherwise a finished item would keep calling itself "next up" for the rest of the evening: nothing else on the page would re-render it.
+
+**Templates are opt-in in both directions.** The host saves the rows they just built under a name and loads one to pre-fill the next meetup of the same shape. Editing a loaded schedule never writes back to its template, so a saved shape stays the shape that was saved. Something one-off, like GO Fest, is simply built and not saved.
+
+**Template rows store offsets in minutes from the event start, not clock times.** This is the part that would be easy to get wrong and expensive to discover. A Raid Hour template dropped onto a Community Day that starts three hours earlier would otherwise produce a schedule where every single row is wrong, and wrong times are worse than no times. The host sets "Event starts" and the offsets resolve against it; they see real clock times throughout and never an offset. Offsets may be negative, so "arrive early" rows survive, and resolution wraps at midnight so a template loaded late in the evening still produces valid times.
+
+**Times are `"HH:MM"` local strings**, the same shape the Giveaway already uses for its drawing time. That is what makes the tie-in a one-liner rather than a conversion: when a giveaway session has a drawing time set, the host gets a one-tap button to add it as a row, and the button disappears once a row already sits at that time.
+
+Rows can be tagged to a tool, which renders as a small chip. The tag is deliberately a label rather than a link: a link would be dead whenever that tool was not live, and `AttendeeShell` already cross-links whatever is actually running.
+
+**Host screen** under Quick Links, with the next item shown on the tile. A sixth tile let Passport settings return to a normal grid cell.
+
+**Firebase rules change — yes.** New `sc:items` and `sc:meta`, both public read and host write, plus host-only `sc:templates`.
+
+Verified: no raw `&&`, no raw `@` in strings, no native `confirm()`, Babel still pinned at 7.29.7, a real `@babel/preset-react` transform of the extracted script block succeeds and its output parses, and 50 assertions against the schedule logic extracted from the delivered file all pass. Those cover clock parsing and its rejections, midnight wrapping in both directions, sorting with stable ordering for rows at the same minute, a row exactly at the current minute counting as upcoming rather than past, the all-finished and nothing-started ends, and the template round trip at the original start time, an earlier one, a later one and one that pushes rows past midnight. The card was then rendered in four states in a real browser against a frozen clock, with no page errors.

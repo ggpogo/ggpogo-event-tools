@@ -690,3 +690,36 @@ The session id on each vote means a failed clear degrades to "an old vote that n
 - `event-tools/firebase-database-rules.json` — new `pl:session`, `pl:options`, `pl:counts`, `pl:votes`.
 - `event-tools/ggpogo-event-tools-CHANGELOG.md` — v2.27.0 entry.
 - `ggpogo-event-tools-engineering-breakdown.md` — this section.
+
+---
+
+## Session: 2026-12-26 (same day) — Schedule (v2.28.0)
+
+Third of the four. Scope and reasoning are in the changelog; the engineering notes worth keeping are these.
+
+### Offsets are the whole design
+
+Everything else about this feature is ordinary CRUD. The one decision that carries real risk is how a template stores its times. Clock times are simpler to write and would have worked for Thursday Raid Hour forever, right up until the first time a Community Day template got loaded, at which point every row would have been three hours wrong and nobody would have noticed until people were standing in the wrong place.
+
+So template rows are `{ offsetMin, label, tool }` against an anchor the host sets once as "Event starts". `scheduleToTemplateRows` converts live rows down to offsets, `templateRowsToItems` resolves them back up. Both are pure, and the test that matters is the round trip at a *different* anchor: the same template at 18:00, 14:00, 21:00 and 23:30, with the last one proving the midnight wrap produces valid clock times rather than "25:30".
+
+With no anchor set, `scheduleToTemplateRows` makes the first row the zero point, which is what a host means by "the schedule starts here". `templateRowsToItems` refuses to produce anything without an anchor, and the UI blocks loading before one is set, so a template can never land on an arbitrary time by accident.
+
+### Times are HH:MM strings, deliberately
+
+Epoch milliseconds were the obvious alternative and would have been worse. `"HH:MM"` is already what `gw:session.drawingTime` uses and what `formatTimeString` renders, so the Giveaway tie-in is `push({ time: drawingTime, ... })` with no conversion, and there is no date component to go stale overnight or shift under a traveller's timezone. The cost is that the midnight boundary needs handling explicitly, which `formatClock` does by wrapping modulo 1440.
+
+### The 30-second interval is not polish
+
+`scheduleWithStatus` is pure and takes `nowMinutes`, so the card only re-evaluates when something re-renders it. Firebase pushes a change when the host edits the schedule, but nothing pushes when the clock passes 7pm. Without the interval the card would keep marking a finished item "NEXT" for the rest of the evening, which is exactly the kind of quietly-wrong display this feature exists to avoid. The host's Quick Links tile carries the same interval for the same reason.
+
+### Tags, not links
+
+A row tagged to a tool renders a chip rather than a link. A link is dead whenever that tool is not live, and a dead link on a schedule teaches people the schedule is broken. `AttendeeShell` already cross-links whatever is actually running, which is the right place for navigation.
+
+### Files touched
+
+- `event-tools/event-tools.html` — `APP_VERSION` v2.27.0 → v2.28.0; schedule constants and the pure helpers `parseClock`, `formatClock`, `scheduleItemsObjToArray`, `scheduleWithStatus`, `scheduleToTemplateRows`, `templateRowsToItems`; `ScheduleRowLine`, `ScheduleCard`, `ScheduleSettings`, `ScheduleQuickTile`; card mounted in `AttendeeShell` and `AttendeeHome`; `schedule` host view in `App`; sixth Quick Links tile with Passport settings back in a normal cell.
+- `event-tools/firebase-database-rules.json` — new `sc:items`, `sc:meta`, `sc:templates`.
+- `event-tools/ggpogo-event-tools-CHANGELOG.md` — v2.28.0 entry.
+- `ggpogo-event-tools-engineering-breakdown.md` — this section.

@@ -92,6 +92,18 @@
       ".read": true,
       ".write": "auth != null"
     },
+    "sc:items": {
+      ".read": true,
+      ".write": "auth != null"
+    },
+    "sc:meta": {
+      ".read": true,
+      ".write": "auth != null"
+    },
+    "sc:templates": {
+      ".read": "auth != null",
+      ".write": "auth != null"
+    },
     "pl:session": {
       ".read": true,
       ".write": "auth != null"
