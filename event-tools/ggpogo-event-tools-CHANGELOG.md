@@ -586,3 +586,24 @@ The two stats screens shared a club ID, a proxy and several numbers, and knew no
 Verified: the usual sanitizer checks, a real `@babel/preset-react` transform that parses, and 156 assertions against logic extracted from the delivered file, including the privacy brute force now covering all 127 roster-free section combinations. The codes and prizes totals were checked against an independently computed expectation rather than against themselves.
 
 **A new standing check.** Refactoring Meetup Stats left two calls to a state setter that had been deleted. Babel and `node --check` both passed it, because it is valid syntax; it would have thrown at runtime the first time a host opened the screen. `undefined-check.js` now walks the transformed bundle's scope and reports any identifier that is referenced but never bound and is not a real runtime global. It was confirmed to catch exactly that bug when the bug was planted back deliberately, and it is part of the pre-delivery sequence from here on.
+
+---
+
+### v2.34.0 — Reports about one park
+A report handed to a park's administrator has to be about that park. Until now every number covered every location the group had ever met at, which for a conversation about Garden Grove Park's facilities is the wrong denominator.
+
+**Events are grouped by location, not by address text.** Campfire gives every event `lat`, `long` and `address`, but the addresses are free text and useless for grouping: one year produced **seventeen** different address strings for the same park ("Atlantis Way, Garden Grove, CA, USA", "Garden Grove Park", "9301 Westminster Bl", "9301 Westminster Ave", "13641 Deodara Drive", and so on). Coordinates cluster cleanly where the strings do not, so anything within 500 m is one venue and the commonest address is used only to suggest a name.
+
+**The radius was measured, not guessed.** The park's two sub-locations, Atlantis Way and the Atlantis Play Center, both inside Garden Grove Park, sit 315 m apart and have to land in one venue; the nearest genuine outlier is 5.6 km away. Anything from roughly 400 m to 1 km gives the same answer, so the threshold is nowhere near a boundary. A first attempt at 250 m split the park in two, which is how the number got checked rather than assumed.
+
+**One venue is home, and it picks itself.** The busiest venue becomes the default scope on first sight, because the park is not one option among several: 171 of 174 events and 99.3% of check-ins in the last year, with the rest being one-off trips. Rename it, or make a different one home, and the choice sticks on this device. The Where card only appears at all when there is more than one venue.
+
+**Everything re-derives from the scope.** Totals, both charts, the roster, the search and the report are all recomputed from the chosen venue's events rather than filtered after the fact, so they cannot disagree about which events count. Events held elsewhere are excluded **and said to be excluded**, on screen ("14 of 16 events in this window were here; 2 held elsewhere are excluded from everything below") and in the report footer. "All locations" remains one tap away.
+
+**The report names the place** in its subtitle, in the headline sentence, and in the footer.
+
+**"What we handed out" is no longer in the community preset.** Promo codes and prizes are an operations metric. To a park or a city they invite the question of whether the attendance was bought, which is the opposite of the argument the report exists to make, and they hand the reader a reason to discount everything else on the page. The section stays available and is ticked on by hand for a sponsor conversation, where distribution reach genuinely is the point.
+
+**No Firebase rules change and no new paths.** Venue names and the home choice live in local storage alongside the report preferences.
+
+Verified: the usual sanitizer checks, a real `@babel/preset-react` transform that parses, the scope check, and 204 assertions against logic extracted from the delivered file. The venue suite uses the club's real coordinates and asserts the things that could quietly go wrong: that the park's two sub-locations merge and the 5.6 km outlier does not, that clustering gives the same answer whatever order the events arrive in, that a venue's key survives its centre drifting as events accumulate, that events with no coordinates are kept rather than dropped, that scoped totals are re-derived rather than subtracted, and that the report escapes a venue name built to inject HTML.

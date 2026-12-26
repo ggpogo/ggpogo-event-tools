@@ -877,3 +877,34 @@ No Firebase rules change, no new paths, no change to the Worker.
 - `event-tools/ggpogo-event-tools-engineering-breakdown.md` — this section.
 
 No Firebase rules change, no new paths, no change to the Worker.
+
+---
+
+## Session: venue scoping (v2.34.0)
+
+**What prompted it.** Eric pushed back on the codes-and-prizes section: his audience is a park administrator or a potential partner, and the ask is amenities, repairs, collaboration. He was right, and the case against it is stronger than he put it. To that reader, "438 promo codes handed out" invites the question of whether the attendance was bought, which undercuts the argument that the group is a durable community asset rather than a promotion. The one audience it suits is a commercial sponsor, who wants distribution reach. So it stays, out of the community preset, ticked on by hand.
+
+**The more useful half of the answer was what to build instead**, and checking the data first changed what was possible. The project's API notes said the default `/events` shape lacked `address` and `end_time`. That was stale: every event now returns `address`, `end_time`, `lat` and `long` alongside `members`. Confirmed against 31 real events, all four fields present on all of them.
+
+**Eric's correction improved the design.** The first proposal was a neutral venue picker. He pointed out the park hosts the vast majority and anything else is an anomaly, which the data confirms: 171 of 174 events, 99.3% of check-ins. A neutral picker would make him choose the obvious answer every time and would treat a one-off Pasadena trip as a peer of the home park. So the busiest venue auto-detects as home and is the default scope, and the away events are excluded with the exclusion stated rather than silently dropped.
+
+**Addresses are unusable for grouping; coordinates are not.** Seventeen address strings for one park. Clustering on distance, with the commonest address only suggesting a name.
+
+**The radius was derived from the data.** 250 m split Atlantis Way from the Atlantis Play Center, which are 315 m apart and both inside the park. Measured the pairwise distances, found the nearest genuine outlier at 5.6 km, and confirmed that 400 m, 500 m, 750 m and 1 km all give the same three venues. 500 m sits in the middle of a wide safe band rather than near an edge.
+
+**Venue keys have to outlive the centre.** The cluster centre is a running mean, so it drifts as events accumulate. Keying a saved name to the exact centre would lose the name on the next pull. The key is the centre rounded to two decimal places, about 1.1 km, far coarser than the clustering, so it is stable; two real venues within 1.1 km would collide, the nearest pair here is 5.6 km, and the remedy is a rename.
+
+**Scoping re-derives rather than filters.** `regularsFromEvents` runs again on the venue's events, so totals, charts, roster, search and report share one definition of which events count. Filtering a precomputed summary would have left distinct-people counts wrong, since a person at both the park and an away event must not be double-counted or subtracted away.
+
+**`seenBefore` stays club-wide on purpose.** Someone whose first check-in was at an away event is not a first-timer just because this report is scoped to the park.
+
+**Files touched**
+
+- `event-tools/event-tools.html` — `APP_VERSION` v2.33.0 → v2.34.0. New: `VENUE_RADIUS_M`, `VENUE_PREFS_KEY`, `metresBetween`, `venueKeyOf`, `clusterVenues`, `venueName`, `loadVenuePrefs`, `saveVenuePrefs`, the Where card, venue state in `RegularsApp`. Changed: `RegularsApp` (scoped derivation of everything downstream), `buildTrainerReport` (`venueLabel`, `excludedEvents`, venue wording in subtitle, hero and footer), the community preset (drops `delivered`).
+- `event-tools/ggpogo-event-tools-CHANGELOG.md` — v2.34.0 entry.
+- `event-tools/ggpogo-event-tools-engineering-breakdown.md` — this section.
+- `claude/campfire-tools-api-reference.md` — corrected: the default event shape does carry `address`, `end_time`, `lat` and `long`.
+
+**Still on the table, not built** (Eric chose the venue filter alone): person-hours from `end_time` (roughly 107,000 over the last year, median event 1.5 h, and it must be labelled scheduled rather than observed because it assumes everyone stayed the whole block); the day-and-time pattern (52 Wednesdays, 47 Saturdays, 75 events starting at 5 PM), which supports asks about lighting and restroom hours; and tenure plus a growth curve from `/clubs/{id}/stats`, which the app does not currently call.
+
+No Firebase rules change, no new paths, no change to the Worker.

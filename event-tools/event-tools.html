@@ -1,25 +1,27 @@
 <!--
-  v2.33.0 - Meetup Stats and Trainer stats, connected
-  The two stats screens shared a club ID, a proxy and several numbers
-  but knew nothing about each other. They stay separate screens, which
-  is right, and now behave like one tool.
-  - The Campfire club ID and proxy URL are one shared setting, edited
-    through the same card on either screen. Trainer stats has a
-    "Campfire settings" toggle rather than sending you to Meetup Stats
-    to change a value both screens use.
-  - Each screen says where its numbers come from. Meetup Stats reads
-    the saved nightly copy, Trainer stats pulls live, so for a period
-    including today the two can legitimately differ by a day's events.
-    Both say so rather than leaving you to wonder.
-  - Each screen links to the other.
-  - New report section, "What we handed out": promo codes distributed
-    and prizes given, read from Code Drop and Giveaway history and
-    matched to events by the same id Meetup Stats uses. Included in the
-    community preset, because it is the number a parks department
-    understands. Carries no names.
-  - Corrected a comment that had claimed since forever that Topi's API
-    sends no CORS headers. It does. The proxy stays because it holds
-    the API token and enforces the club lock, not for CORS.
+  v2.34.0 - Reports about one park
+  A report you hand to a park's administrator has to be about that
+  park. Trainer stats now groups events by where they happened and
+  scopes everything to one venue.
+  - Events are grouped by location, not by address text. Campfire
+    recorded seventeen different address strings for Garden Grove Park
+    in one year ("Atlantis Way", "9301 Westminster Bl", "Garden Grove
+    Park", and so on); coordinates cluster cleanly where the strings
+    do not. Anything within 500m is one venue.
+  - The busiest venue becomes "home" automatically and is what the
+    screen and the report describe by default. Rename it, or make a
+    different one home, and the choice sticks on this device.
+  - Totals, both charts, the roster and the report all re-derive from
+    the chosen venue, so they cannot disagree about which events
+    count. Events held elsewhere are excluded AND said to be excluded,
+    on screen and in the report footer.
+  - "All locations" is still one tap away.
+  - The Where card only appears when there is more than one venue.
+  - "What we handed out" is no longer in the community preset. Promo
+    codes and prizes are an operations metric; to a park or a city
+    they invite the question of whether attendance was bought. Still
+    available, ticked on by hand, for a sponsor conversation where
+    distribution reach is the actual argument.
   - No Firebase rules change and no new paths.
 -->
 <div id="ggpogo-event-tools-root" style="min-height: 100vh; width: 100%;"></div>
@@ -2823,6 +2825,152 @@
     { key: "b5", label: "10 or more", min: 10, max: Infinity },
   ];
 
+  // ── Venues (v2.34.0) ───────────────────────────────────────
+  //
+  // Campfire gives every event lat/long and an address, but the
+  // addresses are free text and useless for grouping: one year of
+  // Garden Grove events produced SEVENTEEN different address strings
+  // for the same park ("Atlantis Way, Garden Grove, CA, USA",
+  // "Garden Grove Park", "9301 Westminster Bl", "9301 Westminster
+  // Ave", "13641 Deodara Drive", and so on). Coordinates cluster
+  // cleanly where the strings do not, so grouping is done on
+  // distance and the address is used only to suggest a name.
+  //
+  // 500 m was chosen against the real data, not guessed. The park's
+  // two sub-locations (Atlantis Way and the Atlantis Play Center,
+  // both inside Garden Grove Park) sit 315 m apart and must land in
+  // one venue; the nearest genuine outlier is 5.6 km away. Anything
+  // from roughly 400 m to 1 km gives the same three venues, so the
+  // threshold is nowhere near a boundary.
+  //
+  // WHY A HOME VENUE. The park is not one option among several, it is
+  // where essentially everything happens: 171 of 174 events and 99.3%
+  // of check-ins in the last year, with the rest being one-off trips.
+  // So the busiest venue is detected automatically, becomes the
+  // default scope, and the events held elsewhere are excluded and
+  // SAID TO BE EXCLUDED rather than quietly dropped. A report handed
+  // to a park's administrator should describe that park.
+  const VENUE_RADIUS_M = 500;
+  const VENUE_PREFS_KEY = "ggpogo_venue_prefs";
+
+  function metresBetween(a, b) {
+    const rad = d => d * Math.PI / 180;
+    const dLat = rad(b.lat - a.lat);
+    const dLon = rad(b.long - a.long);
+    const mid = rad((a.lat + b.lat) / 2);
+    const x = dLon * Math.cos(mid);
+    return Math.sqrt(x * x + dLat * dLat) * 6371000;
+  }
+
+  // A venue's identity, stable as its centre drifts with new events.
+  // Two decimal places is about 1.1 km, far coarser than the 500 m
+  // clustering, so a venue keeps its name across pulls. Two genuinely
+  // distinct venues within 1.1 km would collide; the nearest pair here
+  // is 5.6 km apart, and the fix if it ever happens is a rename.
+  function venueKeyOf(centre) {
+    return `${centre.lat.toFixed(2)},${centre.long.toFixed(2)}`;
+  }
+
+  // Pure: group raw events into venues by distance, busiest first.
+  // Events with no coordinates fall into one "unknown" venue rather
+  // than being dropped, so the counts still reconcile.
+  function clusterVenues(rawEvents) {
+    const clusters = [];
+    let noCoords = null;
+    for (const e of rawEvents || []) {
+      if (!e) continue;
+      const checkIns = (e.members || []).filter(m => {
+        if (!m) return false;
+        return m.rsvp_status === "CHECKED_IN";
+      }).length;
+      const lat = e.lat != null ? Number(e.lat) : NaN;
+      const long = e.long != null ? Number(e.long) : NaN;
+      const addr = e.address ? String(e.address).trim() : "";
+      if (!Number.isFinite(lat) || !Number.isFinite(long)) {
+        if (!noCoords) noCoords = { key: "unknown", centre: null, events: [], checkIns: 0, labels: {} };
+        noCoords.events.push(e);
+        noCoords.checkIns += checkIns;
+        if (addr) noCoords.labels[addr] = (noCoords.labels[addr] || 0) + 1;
+        continue;
+      }
+      const pt = { lat, long };
+      let hit = null;
+      for (const c of clusters) {
+        if (metresBetween(c.centre, pt) < VENUE_RADIUS_M) { hit = c; break; }
+      }
+      if (!hit) {
+        hit = { centre: { lat, long }, events: [], checkIns: 0, labels: {} };
+        clusters.push(hit);
+      } else {
+        // Running mean, so the centre settles on the middle of the
+        // venue rather than wherever the first event happened to be.
+        const n = hit.events.length;
+        hit.centre = {
+          lat: (hit.centre.lat * n + lat) / (n + 1),
+          long: (hit.centre.long * n + long) / (n + 1),
+        };
+      }
+      hit.events.push(e);
+      hit.checkIns += checkIns;
+      if (addr) hit.labels[addr] = (hit.labels[addr] || 0) + 1;
+    }
+    const out = clusters.map(c => {
+      let best = "";
+      let bestN = 0;
+      for (const [label, n] of Object.entries(c.labels)) {
+        if (n > bestN) { best = label; bestN = n; }
+      }
+      return {
+        key: venueKeyOf(c.centre),
+        centre: c.centre,
+        events: c.events,
+        eventCount: c.events.length,
+        checkIns: c.checkIns,
+        suggestedName: best,
+        labelVariants: Object.keys(c.labels).length,
+      };
+    });
+    out.sort((a, b) => b.checkIns - a.checkIns);
+    if (noCoords) {
+      out.push({
+        key: "unknown", centre: null, events: noCoords.events,
+        eventCount: noCoords.events.length, checkIns: noCoords.checkIns,
+        suggestedName: "Location not recorded", labelVariants: 0,
+      });
+    }
+    return out;
+  }
+
+  // A venue's display name: whatever the host called it, else the
+  // address Campfire used most often for it, else its coordinates.
+  function venueName(venue, names) {
+    if (!venue) return "";
+    const saved = names ? names[venue.key] : null;
+    if (saved) return saved;
+    if (venue.suggestedName) return venue.suggestedName;
+    return venue.key;
+  }
+
+  function loadVenuePrefs() {
+    try {
+      const raw = window.localStorage.getItem(VENUE_PREFS_KEY);
+      if (!raw) return { names: {}, home: null };
+      const parsed = JSON.parse(raw);
+      if (!parsed) return { names: {}, home: null };
+      return {
+        names: parsed.names ? parsed.names : {},
+        home: parsed.home ? String(parsed.home) : null,
+      };
+    } catch (err) {
+      return { names: {}, home: null };
+    }
+  }
+
+  function saveVenuePrefs(prefs) {
+    try { window.localStorage.setItem(VENUE_PREFS_KEY, JSON.stringify(prefs)); }
+    catch (err) { /* storage refused; the session still works */ }
+  }
+
   // ── Printable reports ──────────────────────────────────────
   //
   // There are two audiences and they want opposite documents. A parks
@@ -2853,7 +3001,13 @@
       label: "Community report",
       blurb: "For people outside the group: the city, a park, a sponsor. No names anywhere.",
       title: "Garden Grove PoGo, community report",
-      sections: ["headline", "totals", "growth", "perEvent", "frequency", "busiest", "delivered"],
+      // "delivered" is deliberately NOT here. Promo codes and prizes
+      // are an operations metric; to a parks administrator they invite
+      // the question of whether the attendance was bought, which is
+      // the opposite of the argument this report exists to make. It
+      // stays available for a sponsor conversation, where distribution
+      // reach genuinely is the point, and is ticked on by hand.
+      sections: ["headline", "totals", "growth", "perEvent", "frequency", "busiest"],
     },
     {
       key: "internal",
@@ -3551,6 +3705,11 @@
     const title = opts.title ? String(opts.title) : "Garden Grove PoGo, trainer stats";
     const subtitle = opts.subtitle ? String(opts.subtitle) : "";
     const windowLabel = data.days === 365 ? "last 12 months" : `last ${data.days} days`;
+    // Which place these numbers describe, and how many events were set
+    // aside to say so. A report for a park has to be about that park,
+    // and has to admit what it left out.
+    const venueLabel = opts.venueLabel ? String(opts.venueLabel) : "";
+    const excluded = typeof opts.excludedEvents === "number" ? opts.excludedEvents : 0;
 
     const css = [
       "*{box-sizing:border-box}",
@@ -3594,7 +3753,7 @@
       // always works, and a static hint needs no inline handler.
       "<div class=\"noprintRow\"><span class=\"noprint\">Ctrl+P / Cmd+P to save as PDF</span></div>",
       `<h1>${escapeReportText(title)}</h1>`,
-      `<div class="sub">Campfire check-ins, ${windowLabel}. Pulled ${escapeReportText(generated)}.</div>`,
+      `<div class="sub">Campfire check-ins${venueLabel ? ` at ${escapeReportText(venueLabel)}` : ""}, ${windowLabel}. Pulled ${escapeReportText(generated)}.</div>`,
     ];
     if (subtitle) out.push(`<div class="forwhom">${escapeReportText(subtitle)}</div>`);
 
@@ -3602,7 +3761,7 @@
       out.push(
         "<section>",
         `<div class="hero">${data.checkInTotal.toLocaleString()}</div>`,
-        `<div class="heroSub">check-ins across ${data.eventCount} community events, by ${data.uniqueAttendees.toLocaleString()} different people.</div>`,
+        `<div class="heroSub">check-ins across ${data.eventCount} community events${venueLabel ? ` at ${escapeReportText(venueLabel)}` : ""}, by ${data.uniqueAttendees.toLocaleString()} different people.</div>`,
         "</section>"
       );
     }
@@ -3684,7 +3843,11 @@
     }
 
     out.push(
-      `<div class="foot">${named
+      `<div class="foot">${
+        venueLabel
+          ? `Covers events at ${escapeReportText(venueLabel)} only.${excluded > 0 ? ` ${excluded} event${excluded === 1 ? "" : "s"} held elsewhere in this period ${excluded === 1 ? "is" : "are"} excluded.` : ""} `
+          : ""
+      }${named
         ? "Contains Campfire display names. Generated from a live pull; nothing here is stored in the event tools database."
         : "No individual names appear in this report. Generated from a live pull of Campfire check-in counts; nothing here is stored in the event tools database."
       }</div>`,
@@ -3827,6 +3990,10 @@
     });
 
     const [showSettings, setShowSettings] = useState(false);
+    const [venuePrefs, setVenuePrefsRaw] = useState(() => loadVenuePrefs());
+    const [venueScope, setVenueScope] = useState(undefined); // undefined = follow home
+    const [renaming, setRenaming] = useState(false);
+    const [nameDraft, setNameDraft] = useState("");
     const [codeMap, setCodeMap] = useState(null);
     const [prizeMap, setPrizeMap] = useState(null);
 
@@ -3848,6 +4015,11 @@
       setPrefsRaw(next);
       saveReportPrefs(next);
       setReportNote("");
+    };
+
+    const setVenuePrefs = (next) => {
+      setVenuePrefsRaw(next);
+      saveVenuePrefs(next);
     };
 
     const clubId = settings ? (settings.clubId ? settings.clubId : REGULARS_CLUB_ID_FALLBACK) : "";
@@ -3907,44 +4079,79 @@
       setLoading(false);
     };
 
+    // Venues, and the scope everything below derives from. The busiest
+    // venue becomes home the first time it is seen, so the screen is
+    // already describing the park before the host touches anything.
+    const venues = useMemo(() => (data ? clusterVenues(data.raw) : []), [data]);
+    const homeKey = useMemo(() => {
+      if (venuePrefs.home) {
+        if (venues.some(v => v.key === venuePrefs.home)) return venuePrefs.home;
+      }
+      return venues.length > 0 ? venues[0].key : null;
+    }, [venues, venuePrefs.home]);
+    const scopeKey = venueScope === undefined ? homeKey : venueScope;
+    const activeVenue = venues.find(v => v.key === scopeKey) || null;
+
+    // Scoped raw events, then everything re-derived from them. The
+    // summary is recomputed rather than filtered, so totals, charts,
+    // roster and report can never disagree about which events count.
+    const scopedRaw = useMemo(() => {
+      if (!data) return [];
+      if (scopeKey === "__all") return data.raw;
+      if (!activeVenue) return data.raw;
+      return activeVenue.events;
+    }, [data, scopeKey, activeVenue]);
+    const scoped = useMemo(() => {
+      if (!data) return null;
+      const s = regularsFromEvents(scopedRaw);
+      return { ...s, fetchedAt: data.fetchedAt, days: data.days, raw: scopedRaw };
+    }, [data, scopedRaw]);
+    const excludedEvents = data ? data.eventCount - (scoped ? scoped.eventCount : 0) : 0;
+
     const split = useMemo(() => {
-      if (!data) return { newFaces: [], lapsed: [] };
-      return splitRegulars(data.attendees, Date.now(), Math.max(14, Math.round(data.days / 3)), seenBefore);
-    }, [data, seenBefore]);
-    const found = useMemo(() => (data ? searchRegulars(data.attendees, query) : []), [data, query]);
-    const bins = useMemo(() => (data ? trainerBins(data.attendees) : []), [data]);
-    const series = useMemo(() => (data ? perEventSeries(data.raw, seenBefore) : []), [data, seenBefore]);
+      if (!scoped) return { newFaces: [], lapsed: [] };
+      return splitRegulars(scoped.attendees, Date.now(), Math.max(14, Math.round(scoped.days / 3)), seenBefore);
+    }, [scoped, seenBefore]);
+    const found = useMemo(() => (scoped ? searchRegulars(scoped.attendees, query) : []), [scoped, query]);
+    const bins = useMemo(() => (scoped ? trainerBins(scoped.attendees) : []), [scoped]);
+    // seenBefore stays club-wide on purpose: somebody who first came to
+    // an away event is not a first-timer just because this report is
+    // scoped to the park.
+    const series = useMemo(() => (scoped ? perEventSeries(scopedRaw, seenBefore) : []), [scoped, scopedRaw, seenBefore]);
     const shownRows = useMemo(
-      () => (data ? rosterRows(data.attendees, split, filterKey) : []),
-      [data, split, filterKey]
+      () => (scoped ? rosterRows(scoped.attendees, split, filterKey) : []),
+      [scoped, split, filterKey]
     );
 
     const lapsedDays = data ? Math.max(14, Math.round(data.days / 3)) : 30;
     const filterLabel = (ROSTER_FILTERS.find(f => f.key === filterKey) || ROSTER_FILTERS[0]).label;
-    const perEvent = data ? (data.eventCount > 0 ? Math.round(data.checkInTotal / data.eventCount) : 0) : 0;
+    const perEvent = scoped ? (scoped.eventCount > 0 ? Math.round(scoped.checkInTotal / scoped.eventCount) : 0) : 0;
+    const scopeLabel = scopeKey === "__all" ? "all locations" : venueName(activeVenue, venuePrefs.names);
 
     const exportCsv = () => {
-      if (!data) return;
-      const tag = `${filterKey}-${data.days}d-${regularsIsoDate(data.fetchedAt)}`;
+      if (!scoped) return;
+      const tag = `${filterKey}-${scoped.days}d-${regularsIsoDate(scoped.fetchedAt)}`;
       downloadCsv(`trainer-stats-${tag}.csv`, rosterCsvRows(shownRows));
       setExportNote(`Downloaded ${shownRows.length} rows. The file has trainer names in it.`);
     };
 
     const exportReport = () => {
-      if (!data) return;
+      if (!scoped) return;
       if (prefs.sections.length === 0) {
         setReportNote("Tick at least one section first, otherwise the report is a title and nothing else.");
         return;
       }
       const activePreset = REPORT_PRESETS.find(p => p.key === prefs.preset) || REPORT_PRESETS[0];
       const html = buildTrainerReport({
-        c, data, bins, series,
+        c, data: scoped, bins, series,
         rows: shownRows.slice(0, 400),
         filterLabel,
         sections: prefs.sections,
         title: activePreset.title,
         subtitle: prefs.subtitle,
         codeMap, prizeMap,
+        venueLabel: scopeKey === "__all" ? "" : scopeLabel,
+        excludedEvents,
       });
       const ok = openTrainerReport(html);
       if (!ok) {
@@ -4020,9 +4227,9 @@
             <Paper c={c} accent={c.grassMid} style={{ marginBottom: 14 }}>
               <div style={{ display: "flex", gap: 14, flexWrap: "wrap" }}>
                 {[
-                  { n: data.uniqueAttendees, l: "trainers" },
-                  { n: data.checkInTotal, l: "check-ins" },
-                  { n: data.eventCount, l: "events" },
+                  { n: scoped.uniqueAttendees, l: "trainers" },
+                  { n: scoped.checkInTotal, l: "check-ins" },
+                  { n: scoped.eventCount, l: "events" },
                   { n: perEvent, l: "avg per event" },
                 ].map(s => (
                   <div key={s.l} style={{ minWidth: 72 }}>
@@ -4033,13 +4240,88 @@
               </div>
               <div style={{ fontSize: 11.5, color: c.inkMute, marginTop: 8 }}>
                 {data.days === 365 ? "Last 12 months" : `Last ${data.days} days`}
-                {data.eventCount === 0 ? " · nothing imported in this window" : ""}.
+                {scopeKey === "__all" ? "" : ` at ${scopeLabel}`}
+                {scoped.eventCount === 0 ? " · nothing imported in this window" : ""}.
               </div>
               <StatsSourceNote c={c} kind="live" />
               <div style={{ marginTop: 8 }}>
                 <StatsCrossLink c={c} to="stats" setView={setView} label="Open Meetup Stats for per-event totals and snapshots" />
               </div>
             </Paper>
+
+            {venues.length > 1 ? (
+              <Paper c={c} accent={c.orange} style={{ marginBottom: 14 }}>
+                <div style={{ fontSize: 11, fontWeight: 700, color: c.inkMute, letterSpacing: 0.5, textTransform: "uppercase", marginBottom: 8 }}>
+                  Where
+                </div>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
+                  {venues.map(v => {
+                    const picked = scopeKey === v.key;
+                    return (
+                      <button key={v.key} onClick={() => { setVenueScope(v.key); setRenaming(false); }} style={{
+                        background: picked ? c.orange + "33" : "#fff",
+                        border: `2px solid ${picked ? c.orangeDeep : c.paperEdge}`,
+                        borderRadius: 999, padding: "5px 11px", cursor: "pointer",
+                        fontFamily: "Fredoka, sans-serif", fontWeight: 700, fontSize: 12,
+                        color: picked ? c.orangeDeep : c.inkSoft,
+                      }}>
+                        {venueName(v, venuePrefs.names)}
+                        <span style={{ fontWeight: 400, opacity: 0.75 }}> · {v.eventCount}</span>
+                        {v.key === homeKey ? <span style={{ fontWeight: 400, opacity: 0.75 }}> · home</span> : null}
+                      </button>
+                    );
+                  })}
+                  <button onClick={() => { setVenueScope("__all"); setRenaming(false); }} style={{
+                    background: scopeKey === "__all" ? c.orange + "33" : "#fff",
+                    border: `2px solid ${scopeKey === "__all" ? c.orangeDeep : c.paperEdge}`,
+                    borderRadius: 999, padding: "5px 11px", cursor: "pointer",
+                    fontFamily: "Fredoka, sans-serif", fontWeight: 700, fontSize: 12,
+                    color: scopeKey === "__all" ? c.orangeDeep : c.inkSoft,
+                  }}>All locations</button>
+                </div>
+
+                {renaming ? (
+                  <div style={{ display: "flex", gap: 8, marginBottom: 8 }}>
+                    <input value={nameDraft} onChange={(e) => setNameDraft(e.target.value)}
+                      placeholder="Garden Grove Park" style={{ flex: 1 }} />
+                    <StickerBtn small fill={c.orange} shadow={c.orangeDeep}
+                      onClick={() => {
+                        const n = nameDraft.trim();
+                        const names = { ...venuePrefs.names };
+                        if (n) names[scopeKey] = n; else delete names[scopeKey];
+                        setVenuePrefs({ ...venuePrefs, names });
+                        setRenaming(false);
+                      }}>Save</StickerBtn>
+                  </div>
+                ) : null}
+
+                <div style={{ fontSize: 11.5, color: c.inkMute, lineHeight: 1.45 }}>
+                  {scopeKey === "__all"
+                    ? `Every location, ${data.eventCount} events in this window.`
+                    : `${scoped.eventCount} of ${data.eventCount} events in this window were here${excludedEvents > 0 ? `; ${excludedEvents} held elsewhere ${excludedEvents === 1 ? "is" : "are"} excluded from everything below` : ""}.`}
+                  {activeVenue ? (
+                    activeVenue.labelVariants > 1
+                      ? ` Campfire recorded ${activeVenue.labelVariants} different addresses for this spot, grouped by location.`
+                      : ""
+                  ) : ""}
+                </div>
+
+                {scopeKey === "__all" ? null : (
+                  <div style={{ display: "flex", gap: 10, marginTop: 8, flexWrap: "wrap" }}>
+                    <button onClick={() => { setRenaming(!renaming); setNameDraft(venueName(activeVenue, venuePrefs.names)); }} style={{
+                      background: "transparent", border: "none", padding: 0, cursor: "pointer",
+                      fontFamily: "Fredoka, sans-serif", fontWeight: 700, fontSize: 12, color: c.orangeDeep,
+                    }}>{renaming ? "Cancel" : "Rename"}</button>
+                    {scopeKey === homeKey ? null : (
+                      <button onClick={() => setVenuePrefs({ ...venuePrefs, home: scopeKey })} style={{
+                        background: "transparent", border: "none", padding: 0, cursor: "pointer",
+                        fontFamily: "Fredoka, sans-serif", fontWeight: 700, fontSize: 12, color: c.orangeDeep,
+                      }}>Make this home</button>
+                    )}
+                  </div>
+                )}
+              </Paper>
+            ) : null}
 
             <Paper c={c} accent={c.blue} style={{ marginBottom: 14 }}>
               <div style={{ fontSize: 11, fontWeight: 700, color: c.inkMute, letterSpacing: 0.5, textTransform: "uppercase", marginBottom: 8 }}>
@@ -13006,7 +13288,7 @@
   // Bump this with every release so the live page always shows what's
   // actually deployed — no more guessing whether a paste went through,
   // or which version is live when reporting a field issue.
-  const APP_VERSION = "v2.33.0";
+  const APP_VERSION = "v2.34.0";
 
   function VersionFooter() {
     return (
