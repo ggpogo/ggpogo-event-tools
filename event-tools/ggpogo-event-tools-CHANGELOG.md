@@ -565,3 +565,24 @@ The v2.31.0 report was built for one reader, the host, and listed every trainer 
 **No Firebase rules change and no new paths.**
 
 Verified: the usual sanitizer checks, a real `@babel/preset-react` transform that parses, and 137 assertions against logic extracted from the delivered file. The privacy property is tested by brute force rather than by inspection: every one of the 63 possible section combinations that excludes the roster is generated and searched for trainer names, and all 63 are clean. Beyond that, the builder was driven in a real browser: ticking the roster flips the banner and unticking flips it back, preferences survive a reload, corrupt and tampered storage fall back cleanly, and the generated community report was proved in a live DOM to contain no table cells, no trainer names, no scripts and no event handlers.
+
+---
+
+### v2.33.0 — Meetup Stats and Trainer stats, connected
+The two stats screens shared a club ID, a proxy and several numbers, and knew nothing about each other. They stay two screens, which is right (one is per-event and permanently name-free, the other pulls names on demand, and merging them would have produced a 1,500 line screen and blurred that line). What changes is that they now behave like one tool.
+
+**One shared setting.** `ClubSettingsCard` owns the club ID and the proxy URL, loads and saves them itself, and is rendered by both screens. Meetup Stats drops its own drafts and save handlers. Trainer stats gains a "Campfire settings" toggle, so changing a value both screens use no longer means navigating to the other one.
+
+**Each screen says where its numbers come from.** Meetup Stats reads the saved copy the nightly job writes; Trainer stats pulls from Campfire live. For a period that includes today those can legitimately differ by a day's events, and until now neither screen said so, which made a correct discrepancy look like a fault. `StatsSourceNote` says it on both.
+
+**Each screen links to the other.**
+
+**New report section, "What we handed out":** promo codes distributed and prizes given, read from `cd:history` and `gw:history` through `buildEventCountMap`, the same function Meetup Stats already uses, and matched to events by the Campfire event id both sides key on. Included in the community preset, because "40 events, 854 check-ins, 438 codes handed out, 48 prizes" is the sentence a parks department understands, and until now that half of it lived on a screen the report could not reach. It carries no names, and the section is omitted entirely rather than printing zeroes when nothing was handed out.
+
+**A comment corrected.** The Meetup Stats header had claimed since it was written that Topi's API sends no CORS headers. It does; that was disproved this session by calling it from a page on ggpogo.com. The proxy stays, because it holds the API token, which cannot live in a public WordPress page, and because it enforces the club lock. The advanced proxy copy said the same wrong thing and now says the right one.
+
+**No Firebase rules change and no new paths.**
+
+Verified: the usual sanitizer checks, a real `@babel/preset-react` transform that parses, and 156 assertions against logic extracted from the delivered file, including the privacy brute force now covering all 127 roster-free section combinations. The codes and prizes totals were checked against an independently computed expectation rather than against themselves.
+
+**A new standing check.** Refactoring Meetup Stats left two calls to a state setter that had been deleted. Babel and `node --check` both passed it, because it is valid syntax; it would have thrown at runtime the first time a host opened the screen. `undefined-check.js` now walks the transformed bundle's scope and reports any identifier that is referenced but never bound and is not a real runtime global. It was confirmed to catch exactly that bug when the bug was planted back deliberately, and it is part of the pre-delivery sequence from here on.

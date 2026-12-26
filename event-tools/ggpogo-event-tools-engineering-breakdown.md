@@ -849,3 +849,31 @@ No Firebase rules change, no new paths, no change to the Worker.
 - `event-tools/ggpogo-event-tools-engineering-breakdown.md` — this section.
 
 No Firebase rules change, no new paths, no change to the Worker.
+
+---
+
+## Session: connecting the two stats screens (v2.33.0)
+
+**The question.** Whether to merge Meetup Stats into Trainer stats.
+
+**The answer was no, with three things worth doing anyway.** Read both screens before deciding. Meetup Stats is 546 lines and owns `stats:settings`, `stats:cache`, `stats:snapshots`, the manual-paste fallback, and the code/prize counts pulled from `cd:history` and `gw:history`. It is per-event and permanently name-free. Trainer stats is about a thousand lines, reads those settings, writes nothing, and pulls names on demand. Merging gives one 1,500 line screen and erases the distinction between an always-safe view and a deliberate names pull, in exchange for one less tile in Quick Links. Not worth it. But three real problems existed:
+
+1. The club ID and proxy lived in Meetup Stats and were read by Trainer stats, which told the host to go and set them elsewhere.
+2. Both screens show "check-ins" and "events" from different sources at different cadences, with nothing saying so. A correct discrepancy looked like a fault.
+3. The strongest numbers for an outside audience, codes distributed and prizes given, were on the screen the report builder could not reach.
+
+**ClubSettingsCard is self-contained on purpose.** It loads and saves `stats:settings` itself rather than taking values and callbacks as props. Whichever screen renders it, saving writes the same two keys, so the two cannot drift. Meetup Stats lost `clubIdDraft`, `proxyBaseDraft`, `saveClubId` and `saveProxyBase` to it.
+
+**One dead branch caught before shipping.** The first attempt showed the settings card on Trainer stats only when no club was configured. That state is unreachable: `clubId` falls back to `REGULARS_CLUB_ID_FALLBACK`, so it is never empty. Replaced with an always-available toggle, which is what "shared setting" actually requires.
+
+**Codes and prizes needed no new plumbing.** `buildEventCountMap` was already top-level and already keyed by the Campfire event id, which is the same id `perEventSeries` carries. `deliveredInWindow` sums over the window; the report omits the section rather than printing zeroes, and reads "438 promo codes handed out" without an awkward "and 0 prizes" when only one applies.
+
+**The refactor bug, and the check it produced.** Removing the draft state left two calls to `setClubIdDraft`/`setProxyBaseDraft` in the settings-loading effect. Valid syntax, so Babel and `node --check` both passed it; it would have thrown the moment a host opened Meetup Stats. Found by grep, which is not a process. `undefined-check.js` now parses the transformed bundle, takes `Program.scope.globals`, subtracts an allowlist of real runtime globals, and fails on anything left. It was verified by planting the same bug back and confirming it was caught. This belongs in the pre-delivery sequence permanently: in a single-file app with no build step, an unresolved identifier is a blank page.
+
+**Files touched**
+
+- `event-tools/event-tools.html` — `APP_VERSION` v2.32.0 → v2.33.0. New: `ClubSettingsCard`, `StatsSourceNote`, `StatsCrossLink`, `deliveredInWindow`, the `delivered` report section, a `showSettings` toggle in Trainer stats. Changed: `MeetupStatsApp` (drafts and save handlers removed, renders the shared card, source note and cross-link added, stale CORS comment corrected), `buildTrainerReport` (takes `codeMap`/`prizeMap`), `RegularsApp` (loads `cd:history` and `gw:history`, source note, cross-link).
+- `event-tools/ggpogo-event-tools-CHANGELOG.md` — v2.33.0 entry.
+- `event-tools/ggpogo-event-tools-engineering-breakdown.md` — this section.
+
+No Firebase rules change, no new paths, no change to the Worker.

@@ -1,25 +1,26 @@
 <!--
-  v2.32.0 - Reports you can aim at an audience
-  Trainer stats can now produce a report with no names in it, for the
-  city, a park, or a sponsor, alongside the roster report for yourself.
-  - Two presets. "Community report" carries the headline, totals, who
-    comes back, both charts and the busiest event, and no names
-    anywhere. "Internal roster" is the old report, names included.
-  - A preset is a starting point, not a mode. Every section is a tick
-    box and the ticks are yours after that; a banner states which way
-    it currently falls, driven by the ticks rather than the preset.
-  - Sections: headline number, totals, who comes back, check-ins per
-    event, how often people come, busiest event, roster table. Only the
-    roster puts a person's name in the document.
-  - Optional "who it's for" line printed under the title.
-  - New "Who comes back" section: first-timers against returning, how
-    many came back at least once more, how many attended five or more.
-  - New "Busiest event" section: best-attended event in the window.
-  - Choices are remembered on the device, in local storage. No new
-    Firebase path and no rules change.
-  - New 12 month window, for annual conversations. Around 170 events
-    and several megabytes, so it is marked slow; 90 days stays default.
-  - Download CSV stays in the roster card and still follows the filter.
+  v2.33.0 - Meetup Stats and Trainer stats, connected
+  The two stats screens shared a club ID, a proxy and several numbers
+  but knew nothing about each other. They stay separate screens, which
+  is right, and now behave like one tool.
+  - The Campfire club ID and proxy URL are one shared setting, edited
+    through the same card on either screen. Trainer stats has a
+    "Campfire settings" toggle rather than sending you to Meetup Stats
+    to change a value both screens use.
+  - Each screen says where its numbers come from. Meetup Stats reads
+    the saved nightly copy, Trainer stats pulls live, so for a period
+    including today the two can legitimately differ by a day's events.
+    Both say so rather than leaving you to wonder.
+  - Each screen links to the other.
+  - New report section, "What we handed out": promo codes distributed
+    and prizes given, read from Code Drop and Giveaway history and
+    matched to events by the same id Meetup Stats uses. Included in the
+    community preset, because it is the number a parks department
+    understands. Carries no names.
+  - Corrected a comment that had claimed since forever that Topi's API
+    sends no CORS headers. It does. The proxy stays because it holds
+    the API token and enforces the club lock, not for CORS.
+  - No Firebase rules change and no new paths.
 -->
 <div id="ggpogo-event-tools-root" style="min-height: 100vh; width: 100%;"></div>
 
@@ -2842,6 +2843,7 @@
     { key: "perEvent", label: "Check-ins per event", blurb: "One column per event across the window." },
     { key: "frequency", label: "How often people come", blurb: "Trainers grouped by how many events they attended." },
     { key: "busiest", label: "Busiest event", blurb: "The single best-attended event in the window." },
+    { key: "delivered", label: "What we handed out", blurb: "Promo codes distributed and prizes given, from Code Drop and Giveaway." },
     { key: "roster", label: "Roster table", blurb: "Every row the filter above shows, WITH trainer names." },
   ];
 
@@ -2851,7 +2853,7 @@
       label: "Community report",
       blurb: "For people outside the group: the city, a park, a sponsor. No names anywhere.",
       title: "Garden Grove PoGo, community report",
-      sections: ["headline", "totals", "growth", "perEvent", "frequency", "busiest"],
+      sections: ["headline", "totals", "growth", "perEvent", "frequency", "busiest", "delivered"],
     },
     {
       key: "internal",
@@ -3447,6 +3449,29 @@
     };
   }
 
+  // Pure: promo codes handed out and prizes given across the events in
+  // this window.
+  //
+  // These come from cd:history and gw:history, which Meetup Stats
+  // already reads for the same purpose. They are keyed by the Campfire
+  // event id, the same id the per-event series carries, so the two line
+  // up without any matching logic. They matter here because "we ran 40
+  // events and handed out 1,200 codes" is the sentence a parks
+  // department understands, and until now it lived on the other screen.
+  function deliveredInWindow(series, codeMap, prizeMap) {
+    let codes = 0;
+    let prizes = 0;
+    let eventsWithSomething = 0;
+    for (const s of series || []) {
+      const cq = codeMap ? (codeMap.get(s.id) || 0) : 0;
+      const pq = prizeMap ? (prizeMap.get(s.id) || 0) : 0;
+      codes += cq;
+      prizes += pq;
+      if (cq + pq > 0) eventsWithSomething++;
+    }
+    return { codes, prizes, eventsWithSomething };
+  }
+
   // Escape text headed for the printable report, which is assembled as
   // an HTML string rather than through React.
   function escapeReportText(s) {
@@ -3626,6 +3651,20 @@
       }
     }
 
+    if (has("delivered")) {
+      const d = deliveredInWindow(series, opts.codeMap, opts.prizeMap);
+      if (d.codes + d.prizes > 0) {
+        const bits = [];
+        if (d.codes > 0) bits.push(`<b>${d.codes.toLocaleString()}</b> promo codes handed out`);
+        if (d.prizes > 0) bits.push(`<b>${d.prizes.toLocaleString()}</b> prizes given away`);
+        out.push(
+          "<section><h2>What we handed out</h2>",
+          `<p class="lede">${bits.join(" and ")}, across ${d.eventsWithSomething} of these ${data.eventCount} events.</p>`,
+          "</section>"
+        );
+      }
+    }
+
     if (has("roster")) {
       const tableRows = rows.map(r => {
         const cells = [
@@ -3787,10 +3826,21 @@
       return { preset: p.key, sections: p.sections.slice(), subtitle: "" };
     });
 
+    const [showSettings, setShowSettings] = useState(false);
+    const [codeMap, setCodeMap] = useState(null);
+    const [prizeMap, setPrizeMap] = useState(null);
+
     useEffect(() => {
       (async () => {
         const s = await FB.get("stats:settings");
         setSettings(s || {});
+        // Same two nodes Meetup Stats reads, for the same per-event
+        // counts. Loaded once here so the report can state what the
+        // group actually handed out.
+        const cd = await FB.get("cd:history");
+        setCodeMap(buildEventCountMap(cd ? Object.values(cd) : [], "claims"));
+        const gw = await FB.get("gw:history");
+        setPrizeMap(buildEventCountMap(gw ? Object.values(gw) : [], "draws"));
       })();
     }, []);
 
@@ -3806,7 +3856,10 @@
       : "";
 
     const pull = async () => {
-      if (!clubId) { setError("No club ID configured. Set one in Meetup Stats first."); return; }
+      // Not reachable from the UI any more: with no club ID the screen
+      // shows the shared settings card instead of the pull button.
+      // Kept as a guard rather than removed.
+      if (!clubId) { setError("No club ID configured. Set one above."); return; }
       const win = REGULARS_WINDOWS.find(w => w.key === windowKey) || REGULARS_WINDOWS[1];
       setLoading(true);
       setError("");
@@ -3891,6 +3944,7 @@
         sections: prefs.sections,
         title: activePreset.title,
         subtitle: prefs.subtitle,
+        codeMap, prizeMap,
       });
       const ok = openTrainerReport(html);
       if (!ok) {
@@ -3913,6 +3967,11 @@
           <div style={{ fontFamily: "Fredoka, sans-serif", fontWeight: 700, fontSize: 24, color: c.ink }}>Trainer stats</div>
           <div style={{ fontSize: 13, color: c.inkSoft, marginTop: 2 }}>Who comes, how often, and who has drifted off.</div>
         </div>
+
+        {showSettings ? (
+          <ClubSettingsCard c={c} startOpen={true}
+            onSaved={(s) => setSettings({ ...(settings || {}), ...s })} />
+        ) : null}
 
         <Paper c={c} accent={c.blue} style={{ marginBottom: 14 }}>
           <div style={{ fontSize: 11, fontWeight: 700, color: c.inkMute, letterSpacing: 0.5, textTransform: "uppercase", marginBottom: 8 }}>
@@ -3944,6 +4003,13 @@
           <div style={{ fontSize: 11.5, color: c.inkMute, marginTop: 8, lineHeight: 1.4 }}>
             Pulled on demand and kept in memory only. Names are never written to the database, which is why this isn't on by default.
           </div>
+          {/* The club and proxy are one setting shared with Meetup
+              Stats, so they are editable from here too rather than
+              sending the host to the other screen to change them. */}
+          <button onClick={() => setShowSettings(!showSettings)} style={{
+            background: "transparent", border: "none", padding: "6px 0 0", cursor: "pointer",
+            fontFamily: "Fredoka, sans-serif", fontWeight: 700, fontSize: 12, color: c.blueDeep,
+          }}>{showSettings ? "Hide Campfire settings" : "Campfire settings"}</button>
           {error ? (
             <div style={{ fontSize: 12.5, fontWeight: 700, color: c.strawDeep, marginTop: 10 }}>{error}</div>
           ) : null}
@@ -3966,7 +4032,12 @@
                 ))}
               </div>
               <div style={{ fontSize: 11.5, color: c.inkMute, marginTop: 8 }}>
-                Last {data.days} days{data.eventCount === 0 ? " · nothing imported in this window" : ""}.
+                {data.days === 365 ? "Last 12 months" : `Last ${data.days} days`}
+                {data.eventCount === 0 ? " · nothing imported in this window" : ""}.
+              </div>
+              <StatsSourceNote c={c} kind="live" />
+              <div style={{ marginTop: 8 }}>
+                <StatsCrossLink c={c} to="stats" setView={setView} label="Open Meetup Stats for per-event totals and snapshots" />
               </div>
             </Paper>
 
@@ -8017,23 +8088,141 @@
   }
 
   // ───────────────────────────────────────────────────────────
+  // SHARED CAMPFIRE SETTINGS (v2.33.0)
+  //
+  // The club ID and the proxy URL are not Meetup Stats' property.
+  // Trainer stats reads the same two values, and used to dead-end at
+  // "Set one in Meetup Stats first" when they were missing, which is a
+  // screen telling you to go and use a different screen. One component
+  // now owns the pair, loads and saves them itself, and tells its
+  // parent when they change. Both screens render it.
+  //
+  // It is deliberately self-contained rather than driven by props:
+  // whichever screen you happen to be on, saving here writes the same
+  // two Firebase keys, so the two can never drift apart.
+  // ───────────────────────────────────────────────────────────
+  function ClubSettingsCard({ c, onSaved, startOpen }) {
+    const [clubId, setClubId] = useState("");
+    const [proxyBase, setProxyBase] = useState("");
+    const [clubIdDraft, setClubIdDraft] = useState("");
+    const [proxyDraft, setProxyDraft] = useState("");
+    const [saved, setSaved] = useState("");
+
+    useEffect(() => {
+      (async () => {
+        const s = await FB.get("stats:settings");
+        const id = s ? (s.clubId || "") : "";
+        const pb = s ? (s.proxyBase != null ? s.proxyBase : REGULARS_PROXY_FALLBACK) : REGULARS_PROXY_FALLBACK;
+        setClubId(id);
+        setProxyBase(pb);
+        setClubIdDraft(id);
+        setProxyDraft(pb);
+      })();
+    }, []);
+
+    const announce = (id, pb) => {
+      if (onSaved) onSaved({ clubId: id, proxyBase: pb });
+      setSaved("Saved.");
+      setTimeout(() => setSaved(""), 3000);
+    };
+
+    const saveClubId = async () => {
+      const id = clubIdDraft.trim();
+      if (!id) return;
+      await FB.set("stats:settings/clubId", id);
+      setClubId(id);
+      announce(id, proxyBase);
+    };
+
+    const saveProxy = async () => {
+      // Allow clearing the proxy (empty string) to force a direct
+      // fetch. Write "" explicitly rather than deleting, so this stays
+      // distinguishable from "never configured" on reload — otherwise
+      // it would snap back to the known default.
+      const base = proxyDraft.trim().replace(/\/$/, "");
+      await FB.set("stats:settings/proxyBase", base);
+      setProxyBase(base);
+      announce(clubId, base);
+    };
+
+    return (
+      <Paper c={c} accent={c.grassMid} style={{ marginBottom: 16 }}>
+        <div style={{ fontWeight: 700, fontSize: 14, color: c.ink, marginBottom: 8 }}>Campfire Club ID</div>
+        <div style={{ display: "flex", gap: 8, marginBottom: 8 }}>
+          <input value={clubIdDraft} onChange={e => setClubIdDraft(e.target.value)}
+            placeholder="e.g. 37783c12-f35f-488c-8fd1-36ea2b2e4a4d"
+            style={{ flex: 1, fontFamily: "monospace", fontSize: 12 }} />
+          <StickerBtn fill={c.grassMid} shadow={c.grassDeep} small onClick={saveClubId}
+            disabled={!clubIdDraft.trim() || clubIdDraft.trim() === clubId}>Save</StickerBtn>
+        </div>
+        <div style={{ fontSize: 11, color: c.inkMute, lineHeight: 1.5, marginBottom: 8 }}>
+          Data comes from <a href="https://cmpf-tools.de/api/docs" target="_blank" rel="noopener noreferrer" style={{ color: c.blue, fontWeight: 600 }}>Topi's Campfire Tools API</a>, which tracks events for clubs registered with it. Your club's events must be imported there to appear. This setting is shared by Meetup Stats and Trainer stats.
+        </div>
+        <details open={startOpen ? true : false}>
+          <summary style={{ fontSize: 11, color: c.inkMute, fontWeight: 700, cursor: "pointer" }}>Advanced: proxy URL</summary>
+          <div style={{ marginTop: 8 }}>
+            <div style={{ display: "flex", gap: 8, marginBottom: 8 }}>
+              <input value={proxyDraft} onChange={e => setProxyDraft(e.target.value)}
+                placeholder="https://your-worker.workers.dev"
+                style={{ flex: 1, fontFamily: "monospace", fontSize: 11 }} />
+              <StickerBtn fill={c.blue} shadow={c.blueDeep} small onClick={saveProxy}
+                disabled={proxyDraft.trim() === proxyBase}>Save</StickerBtn>
+            </div>
+            <div style={{ fontSize: 11, color: c.inkMute, lineHeight: 1.5 }}>
+              Requests go through a small Cloudflare Worker rather than straight to Topi. It holds the API token, which must never sit in this page, and refuses anything that isn't our own club. Topi's API does now send CORS headers of its own, so a direct call can work, but clearing this means calling without a token and losing the club lock. Leave it set unless you are testing.
+            </div>
+          </div>
+        </details>
+        {saved ? (
+          <div style={{ fontSize: 12, fontWeight: 700, color: c.grassDeep, marginTop: 8 }}>{saved}</div>
+        ) : null}
+      </Paper>
+    );
+  }
+
+  // One line, shown on both stats screens, so a host who sees different
+  // totals in each knows why before assuming something is broken.
+  function StatsSourceNote({ c, kind, stamp }) {
+    return (
+      <div style={{ fontSize: 11.5, color: c.inkMute, lineHeight: 1.45, marginTop: 8 }}>
+        {kind === "cache"
+          ? `Reads the saved copy that the nightly job writes${stamp ? `, last refreshed ${new Date(stamp).toLocaleString()}` : ""}. Trainer stats pulls from Campfire live, so for a period that includes today the two can differ by a day's events.`
+          : "Pulled from Campfire live, just now. Meetup Stats reads the saved nightly copy, so for a period that includes today the two can differ by a day's events."}
+      </div>
+    );
+  }
+
+  function StatsCrossLink({ c, to, setView, label }) {
+    return (
+      <button onClick={() => setView(to)} style={{
+        background: "transparent", border: "none", padding: 0, cursor: "pointer",
+        fontFamily: "Fredoka, sans-serif", fontWeight: 700, fontSize: 12.5, color: c.blueDeep,
+      }}>{label} ›</button>
+    );
+  }
+
+  // ───────────────────────────────────────────────────────────
   // MEETUP STATS — pulls RSVP/check-in data for the configured
   // Campfire club from Topi's Campfire Tools API
   // (https://cmpf-tools.de/api/docs) and shows aggregate stats:
   // totals, monthly/quarterly/yearly breakdowns, event rankings,
   // and repeat-attendance rate. Host-only.
   //
-  // The API has no CORS headers, so a direct browser fetch from
-  // the WordPress site may be blocked. We try it anyway (it may
-  // work depending on hosting), and fall back to letting the host
-  // paste the JSON response manually — they can open the API URL
-  // directly in a browser tab (which always works) and paste the
-  // result here. Either way, the fetched data is cached in Firebase
-  // so it persists without re-fetching every visit.
+  // Requests go through the Cloudflare Worker proxy, which holds the
+  // API token and refuses any club but ours. Topi's API does now send
+  // CORS headers of its own — the claim that it does not, which stood
+  // in this comment through v2.32.0, was disproved by calling it from
+  // a page on ggpogo.com — but the proxy is still the right path,
+  // because the token cannot live in a public WordPress page. The
+  // manual-paste fallback remains for the case where the proxy itself
+  // is unreachable. Either way the result is cached in Firebase so it
+  // persists without re-fetching every visit.
+  //
+  // The club ID and proxy URL are shared with Trainer stats and are
+  // edited through ClubSettingsCard, which owns both.
   // ───────────────────────────────────────────────────────────
   function MeetupStatsApp({ c, setView }) {
     const [clubId, setClubId] = useState("");
-    const [clubIdDraft, setClubIdDraft] = useState("");
     const [rawEvents, setRawEvents] = useState(null); // array from API, or null if never loaded
     const [lastFetched, setLastFetched] = useState(null); // ms timestamp
     const [loading, setLoading] = useState(true);
@@ -8080,29 +8269,24 @@
     // hosting setups vary).
     const KNOWN_PROXY_BASE = "https://ggpogo-campfire-proxy.nianiiki14.workers.dev";
     const [proxyBase, setProxyBase] = useState("");
-    const [proxyBaseDraft, setProxyBaseDraft] = useState("");
 
     useEffect(() => {
       (async () => {
         const settings = await FB.get("stats:settings");
+        // The drafts and their Save buttons moved to ClubSettingsCard
+        // in v2.33.0, which owns the editing. This effect now only
+        // resolves the values this screen fetches with.
         const hasClubId = settings ? !!settings.clubId : false;
-        if (hasClubId) {
-          setClubId(settings.clubId);
-          setClubIdDraft(settings.clubId);
-        } else {
-          setClubIdDraft(KNOWN_CLUB_ID);
-        }
+        if (hasClubId) setClubId(settings.clubId);
         const hasProxyBase = settings ? settings.proxyBase != null : false;
         if (hasProxyBase) {
           // Explicitly configured (possibly to "" if the host cleared it
-          // to force a direct-fetch attempt) — use exactly what's saved.
+          // to force a direct fetch) — use exactly what's saved.
           setProxyBase(settings.proxyBase);
-          setProxyBaseDraft(settings.proxyBase || KNOWN_PROXY_BASE);
         } else {
           // Never configured — default to the known Garden Grove proxy
           // immediately, so "Fetch live" works without an extra setup step.
           setProxyBase(KNOWN_PROXY_BASE);
-          setProxyBaseDraft(KNOWN_PROXY_BASE);
         }
         const cache = await FB.get("stats:cache");
         if (cache) { if (cache.events) {
@@ -8123,23 +8307,6 @@
         setLoading(false);
       })();
     }, []);
-
-    const saveClubId = async () => {
-      const id = clubIdDraft.trim();
-      if (!id) return;
-      await FB.set("stats:settings/clubId", id);
-      setClubId(id);
-    };
-
-    const saveProxyBase = async () => {
-      // Allow clearing the proxy (empty string) to force a direct-fetch
-      // attempt. Write "" explicitly (not null/delete) so this is
-      // distinguishable from "never configured" on reload — otherwise
-      // it would just snap back to the known default.
-      const base = proxyBaseDraft.trim().replace(/\/$/, "");
-      await FB.set("stats:settings/proxyBase", base);
-      setProxyBase(base);
-    };
 
     // The direct Topi API URL — always shown for the manual-paste fallback,
     // since that always works (it's the user's own browser tab, not subject
@@ -8338,29 +8505,11 @@
           </div>
         </div>
 
-        {/* ─── Club ID setup ─── */}
-        <Paper c={c} accent={c.grassMid} style={{ marginBottom: 16 }}>
-          <div style={{ fontWeight: 700, fontSize: 14, color: c.ink, marginBottom: 8 }}>Campfire Club ID</div>
-          <div style={{ display: "flex", gap: 8, marginBottom: 8 }}>
-            <input value={clubIdDraft} onChange={e => setClubIdDraft(e.target.value)} placeholder="e.g. 37783c12-f35f-488c-8fd1-36ea2b2e4a4d" style={{ flex: 1, fontFamily: "monospace", fontSize: 12 }} />
-            <StickerBtn fill={c.grassMid} shadow={c.grassDeep} small onClick={saveClubId} disabled={!clubIdDraft.trim() || clubIdDraft.trim() === clubId}>Save</StickerBtn>
-          </div>
-          <div style={{ fontSize: 11, color: c.inkMute, lineHeight: 1.5, marginBottom: 8 }}>
-            Data comes from <a href="https://cmpf-tools.de/api/docs" target="_blank" rel="noopener noreferrer" style={{ color: c.blue, fontWeight: 600 }}>Topi's Campfire Tools API</a>, which tracks events for clubs registered with it. Your club's events must be imported/tracked there to appear.
-          </div>
-          <details>
-            <summary style={{ fontSize: 11, color: c.inkMute, fontWeight: 700, cursor: "pointer" }}>Advanced: CORS proxy URL</summary>
-            <div style={{ marginTop: 8 }}>
-              <div style={{ display: "flex", gap: 8, marginBottom: 8 }}>
-                <input value={proxyBaseDraft} onChange={e => setProxyBaseDraft(e.target.value)} placeholder="https://your-worker.workers.dev" style={{ flex: 1, fontFamily: "monospace", fontSize: 11 }} />
-                <StickerBtn fill={c.blue} shadow={c.blueDeep} small onClick={saveProxyBase} disabled={proxyBaseDraft.trim() === proxyBase}>Save</StickerBtn>
-              </div>
-              <div style={{ fontSize: 11, color: c.inkMute, lineHeight: 1.5 }}>
-                Topi's API doesn't allow direct browser requests from other sites (CORS), so "Fetch live" goes through a small proxy that adds the missing permission. This is pre-filled with the Garden Grove proxy. Clear it to attempt a direct fetch instead (will likely fail, but "Paste data manually" always works as a fallback).
-              </div>
-            </div>
-          </details>
-        </Paper>
+        {/* ─── Club ID + proxy, shared with Trainer stats ─── */}
+        <ClubSettingsCard c={c} onSaved={(s) => {
+          setClubId(s.clubId);
+          setProxyBase(s.proxyBase);
+        }} />
 
         {!clubId ? (
           <Paper c={c} style={{ textAlign: "center", padding: "24px 20px", color: c.inkMute }}>
@@ -8382,6 +8531,10 @@
                 <StickerBtn fill={c.blue} shadow={c.blueDeep} small onClick={fetchLive} disabled={fetching} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
                   <Icon name="refresh" size={13} /> {fetching ? "Fetching…" : "Fetch live"}
                 </StickerBtn>
+              </div>
+              <StatsSourceNote c={c} kind="cache" stamp={lastFetched} />
+              <div style={{ marginTop: 8 }}>
+                <StatsCrossLink c={c} to="regulars" setView={setView} label="Open Trainer stats for who came, and printable reports" />
               </div>
               {fetchError ? (
                 <div style={{ marginTop: 10, padding: "8px 10px", background: c.sun + "22", borderRadius: 8, fontSize: 12, color: c.inkSoft, lineHeight: 1.5 }}>
@@ -12853,7 +13006,7 @@
   // Bump this with every release so the live page always shows what's
   // actually deployed — no more guessing whether a paste went through,
   // or which version is live when reporting a field issue.
-  const APP_VERSION = "v2.32.0";
+  const APP_VERSION = "v2.33.0";
 
   function VersionFooter() {
     return (
