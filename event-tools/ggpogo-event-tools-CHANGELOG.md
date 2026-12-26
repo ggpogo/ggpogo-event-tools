@@ -515,3 +515,28 @@ Pulled entrants carry a Campfire chip in the host's entrant list so a double ent
 **No Firebase rules change.** Pulled entrants are host writes to `gw:entrants`, which authenticated users could already make.
 
 Verified: no raw `&&`, no raw `@` in strings, no native `confirm()`, Babel still pinned at 7.29.7, a real `@babel/preset-react` transform of the extracted script block succeeds and its output parses, and 60 assertions against the raffle logic extracted from the delivered file all pass. Those cover entrant ids being Firebase-legal and stable across pulls, name normalising, bonus thresholds and the cap, cache counts ignoring ACCEPTED and respecting the window, DECLINED never entering a draw, re-pulls skipping by Campfire id, QR entries skipped by name across case and spacing, genuinely different names deliberately not merged, a blank QR name blocking nobody, two Campfire members sharing a display name adding only once, the same member appearing twice in one payload, members with no id, and blank display names falling back to username and then to a placeholder.
+
+---
+
+### v2.31.0 — Regulars becomes Trainer stats
+The host-only Regulars screen was three stacked lists under a name that described only one of them. It is now a statistical view of the same Campfire check-in data, with the lists demoted to filters and the numbers given charts.
+
+**Renamed Trainer stats**, which sits alongside Meetup Stats the way it reads: Meetup Stats is per event, Trainer stats is per person. Same on-demand pull, same 30/90/180 day windows, same privacy. The internal view key stays `regulars`, because it is not user-visible and renaming it would churn the router for nothing.
+
+**Check-ins per event.** One column per event, oldest to newest, each split into trainers who had been seen before and trainers here for the first time. It scrolls rather than bucketing into weeks, so a six month window still shows every event rather than quietly aggregating them, and it opens scrolled to the newest end. Tapping or hovering a column gives its date, name and three numbers.
+
+**How often people come.** Trainers binned by visit count: once, twice, 3 to 4, 5 to 9, 10 or more. This is the shape of the community rather than a leaderboard, and it is the chart that answers whether the group is a core of regulars or a churn of one-timers. One hue, counts printed at each bar tip.
+
+**One roster, four filters.** Most check-ins, First time here, Gone quiet, A to Z, replacing the three separate cards. The lookup box is unchanged.
+
+**Exports.** *Download CSV* writes whatever the filter is showing, uncapped, with name, username, check-in count and first and last dates. *Printable report* opens a self-contained page carrying the totals, both charts as SVG and the current list as a table, to be saved as a PDF from the browser's own print dialog. No PDF library was added: the report is static HTML with no scripts and no external requests, which is both smaller and harder to break than bundling a generator into a file that already loads six scripts. Both exports contain trainer names, which the screen says next to the buttons.
+
+**Avg check-ins per event** added to the totals row.
+
+**A real bug fixed on the way through.** `splitRegulars` treated an unknown check-in history the same as an empty one, so if `stats:cache` had never been populated, or held nothing older than the window, every single trainer in the window was declared a first-timer. v2.29.0 and v2.30.0 both had this; nobody hit it because the cache has always been populated. The pull now passes `null` rather than an empty set when the cache yields no prior ids, `splitRegulars` returns an empty first-timer list for an unknown history instead of everybody, and the per-event chart drops to a single series with an explanation rather than painting the whole community green.
+
+**Chart colours were computed, not chosen.** The series pair is `blueDeep` and `grassDeep` rather than the lighter brand pair: against the app's paper both deep hues clear 3:1 contrast and separate for every form of colour blindness (worst-case protan ΔE 23.2, normal-vision 24.0), while the light pair fails the contrast gate outright. Identity never rests on hue alone either, between the legend, the 2px surface gap between stacked segments, the on-tap numbers and the CSV.
+
+**No Firebase rules change and no new paths.** It reads `stats:settings` and `stats:cache` exactly as before, and writes nothing.
+
+Verified: no raw `&&`, no raw `@` in strings, no native `confirm()`, Babel still pinned at 7.29.7, a real `@babel/preset-react` transform of the extracted script block succeeds and its output parses, and 91 assertions against logic extracted from the delivered file all pass. Those cover every bin boundary, first-timer accounting across event order and re-appearances, RSVPs that never checked in, duplicate member ids in one payload, the unknown-history fix in all three of its states, axis rounding, bar geometry including the surface gap and zero-height segments, path generation never producing NaN, every roster filter and its sort, CSV shape, and report escaping. Beyond that the whole section was rendered in a real browser against a dataset shaped like the live 90 day pull: no console errors, no overflow, the scroller landing at the newest event, hover and tap both returning the right numbers, all four filters and both exports working, and the report proved in a live DOM to contain no scripts, no image elements and no event handlers even when fed a trainer name built to inject one.

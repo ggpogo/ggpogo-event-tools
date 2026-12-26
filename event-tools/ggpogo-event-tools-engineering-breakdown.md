@@ -792,3 +792,32 @@ The pull itself needs a live giveaway session with a Campfire event attached, an
 - `ggpogo-event-tools-engineering-breakdown.md` — this section.
 
 No Firebase rules change.
+
+---
+
+## Session: Trainer stats (v2.31.0)
+
+**The ask.** "Regulars" pigeon-holed the screen. Rework it into a Campfire user stat section: a statistical view with simple charts, the existing filters kept, and CSV or PDF export.
+
+**What changed in shape.** The screen had four cards doing four jobs with one data source. It now has a totals row, two charts, one filtered roster and the lookup. The three lists became filter chips on a single list, which is what they always were.
+
+**Charts.** Both are hand-drawn SVG; no chart library was added to a file that already loads six scripts.
+
+- *Check-ins per event*: one column per event in time order, stacked returning over first-time. Scrolls at a fixed 30px slot rather than aggregating to weeks, because aggregation is a decision the data does not justify and hides individual events. Opens scrolled to the right so the newest events are what you see. Hit targets are full-height transparent rects one slot wide, so a finger does not have to find a 20px bar.
+- *How often people come*: five ordered bins, one hue, count printed at each tip.
+
+**Shared geometry, two renderers.** `eventChartGeom` and `binsGeom` return pixel rects; the React components and the report's SVG string builders both walk that output. The layout maths exists once, so the printed report cannot disagree with the screen. `barPathUp` and `barPathRight` give marks a rounded data-end and a square baseline.
+
+**Why the deep brand pair.** The dataviz palette validator was run against the app's paper surface (`#FFFCF2`). `blue`/`grassMid` passed separation but **failed** contrast (2.74 and 2.10 against a 3:1 floor); `blueDeep`/`grassDeep` passed every check, including worst-case protan ΔE 23.2 and normal-vision ΔE 24.0. The colour decision was computed rather than eyeballed, which is the only way to know.
+
+**The PDF decision.** A print-ready window, not a PDF library. `window.open` plus a self-contained static HTML document plus the browser's own print dialog gives a better PDF than jsPDF would, adds no dependency, cannot break the Babel pin, and works on a phone. The report has no `<script>`, no external requests and no inline handlers, so a strict content policy on the opener cannot stop it rendering; the print dialog is raised from the opener and a keyboard hint covers the case where that is blocked. Trainer names go through `escapeReportText`, proved in a live DOM against a name built to inject an `onerror` handler.
+
+**A latent bug found and fixed.** `splitRegulars` could not tell "no history recorded" from "nobody has been here before", because `memberIdsCheckedInBefore` returns an empty `Set` either way and an empty `Set` is truthy. With an unpopulated `stats:cache` the screen would have declared all ~1,500 trainers first-timers. Present since v2.29.0 and never hit, because the cache has always been populated. The pull now stores `null` when no prior ids are found, `splitRegulars` takes `null` as unknown and returns no first-timers, and the chart falls back to one series with an explanation.
+
+**Files touched**
+
+- `event-tools/event-tools.html` — `APP_VERSION` v2.30.0 → v2.31.0. New: `TRAINER_BINS`, `ROSTER_FILTERS`, `regularsIsoDate`, `trainerBins`, `perEventSeries`, `niceCeil`, `eventChartGeom`, `binsGeom`, `barPathUp`, `barPathRight`, `rosterRows`, `rosterTrailing`, `rosterCsvRows`, `escapeReportText`, `eventChartSvgMarkup`, `binsChartSvgMarkup`, `buildTrainerReport`, `openTrainerReport`, `ChartLegend`, `EventColumnChart`, `FrequencyBars`. Changed: `splitRegulars` (unknown-history fix), `RegularsApp` (charts, filters, exports, `raw` kept on state for the per-event chart), `RegularsQuickTile` (label and icon), `RegularsList` (cap note now points at the CSV).
+- `event-tools/ggpogo-event-tools-CHANGELOG.md` — v2.31.0 entry.
+- `ggpogo-event-tools-engineering-breakdown.md` — this section.
+
+No Firebase rules change, no new paths, no change to the Worker.

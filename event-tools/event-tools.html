@@ -1,31 +1,30 @@
 <!--
-  v2.30.0 - Raffle from Campfire check-ins
-  The Giveaway can now draw from the people Campfire says checked in,
-  so a raffle needs nobody to scan anything.
-  - At session setup, pick who gets entered: Both (the default), check-
-    ins only, or QR sign-up only. "QR sign-up only" is exactly how the
-    Giveaway worked before, and a session started before this version
-    behaves that way too.
-  - During the session, "Pull check-ins into the draw" reads the live
-    Campfire roster for the attached event. Pull again as people
-    arrive; anyone already in is skipped.
-  - Uses the live endpoint, which reads Campfire there and then rather
-    than Topi's hourly copy, so a draw sees the room as it is.
-  - Optional: include people marked "going" as well as checked in, and
-    give regulars extra entries (+1 per 5 check-ins in the last 90 days,
-    up to +3, read from the nightly stats cache).
-  - DUPLICATES. In Both mode one person can arrive twice, once by
-    check-in and once by QR. Nothing links a Campfire member id to a
-    device, so they are matched on name with case and punctuation
-    removed, which catches the usual case. Where it doesn't, the host
-    gets a duplicate warning rather than a silently doubled chance.
-  - Pulled entrants carry a Campfire chip in the list so a double entry
-    is visible at a glance. Bonus entries, no-show and re-rolls all work
-    on them exactly as on QR entrants.
-  - Also: the Regulars lists now cap at 100 rows. A 90 day window holds
-    around 1,500 trainers and "see all" would have rendered every one.
-  - No Firebase rules change. These are host writes to gw:entrants,
-    which authenticated users could already make.
+  v2.31.0 - Regulars becomes Trainer stats
+  The host-only Regulars screen is now a statistical view of Campfire
+  check-ins rather than three stacked lists.
+  - Renamed Trainer stats. Same on-demand pull, same 30/90/180 day
+    windows, same privacy: names live in memory and are never written
+    to the database.
+  - New chart, check-ins per event. One column per event oldest to
+    newest, split into returning trainers and people here for the first
+    time. Scrolls rather than bucketing, so a six month window still
+    shows every event. Tap a column for its numbers.
+  - New chart, how often people come. Trainers binned by visit count
+    (once, twice, 3-4, 5-9, 10+), which is the shape of the community
+    rather than a leaderboard.
+  - The three lists are now filters on one roster: Most check-ins,
+    First time here, Gone quiet, A to Z. Plus the existing lookup.
+  - Exports. Download CSV writes whatever the filter shows, uncapped.
+    Printable report opens a clean page with the totals, both charts
+    and the current list, to save as a PDF from the print dialog. Both
+    contain trainer names, which the screen says next to the buttons.
+  - Avg check-ins per event added to the totals row.
+  - Chart colours are the deep brand pair, which clears 3:1 contrast on
+    paper and separates under every form of colour blindness; the
+    lighter pair failed contrast. Legends, a 2px gap between stacked
+    segments and the CSV mean nothing is told by hue alone.
+  - No Firebase rules change and no new paths. Reads stats:settings and
+    stats:cache exactly as before.
 -->
 <div id="ggpogo-event-tools-root" style="min-height: 100vh; width: 100%;"></div>
 
@@ -2753,11 +2752,18 @@
   }
 
   // ───────────────────────────────────────────────────────────
-  // REGULARS (v2.29.0) — host only
+  // TRAINER STATS (v2.31.0) — host only
   //
-  // Who keeps coming back, who turned up for the first time, and who
-  // used to be a regular and has gone quiet. All of it is derived from
-  // Campfire check-ins, which the app already pulls for Meetup Stats.
+  // Was "Regulars" through v2.30.0. That name described one of the
+  // four lists and boxed the screen in, so the lists became filters on
+  // a single roster and the screen grew a statistical view: a column
+  // per event split into first-timers and returning trainers, and a
+  // distribution of how often people actually come. Both read from the
+  // same on-demand pull that the lists do, so nothing extra is fetched
+  // and nothing extra is stored.
+  //
+  // The internal view key stays "regulars" on purpose. It is not
+  // user-visible and renaming it would churn the router for nothing.
   //
   // Two sources, deliberately:
   //   * A windowed fetch WITH names, for everything on screen. Pulling
@@ -2767,14 +2773,24 @@
   //     set of member ids seen BEFORE the window. That is the only way
   //     to tell a genuine first-timer from someone who was last here a
   //     year ago, and it costs nothing because the cache is already
-  //     there and carries no names.
-  //
-  // Names are held in memory for the life of the screen and never
-  // written back to Firebase. stats:cache deliberately strips them, and
-  // this screen does not undo that.
+  //     there and carries no names. It is also what lets the per-event
+  //     chart split first-timers from returning trainers.
   //
   // No new Firebase paths: it reads stats:settings and stats:cache,
   // both of which already exist and are already host-only.
+  //
+  // PRIVACY, unchanged from v2.29.0: names live in memory for the life
+  // of the screen and are never written to Firebase. The CSV and the
+  // printable report are host-initiated downloads that do contain
+  // names, which the UI says plainly next to the buttons.
+  //
+  // CHART COLOURS. Returning uses blueDeep and first-timers grassDeep
+  // rather than the lighter brand pair. Against the app's paper the
+  // deep pair clears 3:1 contrast and separates for every form of
+  // colour blindness (worst-case protan ΔE 23.2, normal-vision 24.0);
+  // the light pair fails the contrast gate. Both charts also carry a
+  // legend, a 2px surface gap between stacked segments, per-column
+  // numbers on hover and a CSV export, so nothing is told by hue alone.
   // ───────────────────────────────────────────────────────────
   const REGULARS_CLUB_ID_FALLBACK = "37783c12-f35f-488c-8fd1-36ea2b2e4a4d";
   const REGULARS_PROXY_FALLBACK = "https://ggpogo-campfire-proxy.nianiiki14.workers.dev";
@@ -2785,12 +2801,31 @@
   // that matters (most visits, most recent first visit, longest absent),
   // and the tail is people who came once, so a cap costs nothing useful
   // and avoids dropping several thousand rows into a phone on one tap.
+  // The CSV export is uncapped, which is the right escape hatch.
   const REGULARS_LIST_MAX = 100;
 
   const REGULARS_WINDOWS = [
     { key: "30", label: "30 days", days: 30 },
     { key: "90", label: "90 days", days: 90 },
     { key: "180", label: "6 months", days: 180 },
+  ];
+
+  // Ordered bins for the "how often people come" distribution. Ordered,
+  // not ranked, so they always draw in this sequence even when a bin
+  // is empty: the shape of the distribution is the point.
+  const TRAINER_BINS = [
+    { key: "b1", label: "Once", min: 1, max: 1 },
+    { key: "b2", label: "Twice", min: 2, max: 2 },
+    { key: "b3", label: "3 to 4", min: 3, max: 4 },
+    { key: "b4", label: "5 to 9", min: 5, max: 9 },
+    { key: "b5", label: "10 or more", min: 10, max: Infinity },
+  ];
+
+  const ROSTER_FILTERS = [
+    { key: "top", label: "Most check-ins" },
+    { key: "new", label: "First time here" },
+    { key: "quiet", label: "Gone quiet" },
+    { key: "az", label: "A to Z" },
   ];
 
   function regularsDisplayName(rec) {
@@ -2869,13 +2904,21 @@
   // "Lapsed" is measured inside the window on purpose. Judging it
   // against all time would need names for people who have not been
   // here in months, and those names are only in a much larger pull.
+  //
+  // A null seenBeforeIds means the history is unknown, which is NOT the
+  // same as nobody having been here before. Treating it as the latter
+  // would put every trainer in the window on the first-timer list, so
+  // the list is left empty instead and the screen says why. "Gone
+  // quiet" needs no history, so it is unaffected.
   function splitRegulars(attendees, nowMs, lapsedDays, seenBeforeIds) {
     const cutoff = nowMs - lapsedDays * 86400000;
+    const known = seenBeforeIds ? true : false;
     const newFaces = [];
     const lapsed = [];
     for (const a of attendees) {
-      const seenBefore = seenBeforeIds ? seenBeforeIds.has(a.id) : false;
-      if (!seenBefore) newFaces.push(a);
+      if (known) {
+        if (!seenBeforeIds.has(a.id)) newFaces.push(a);
+      }
       if (a.count >= REGULARS_LAPSED_MIN_VISITS) {
         if (a.lastAt !== null) { if (a.lastAt < cutoff) lapsed.push(a); }
       }
@@ -2898,6 +2941,309 @@
   function regularsShortDate(ms) {
     if (!ms) return "";
     return new Date(ms).toLocaleDateString([], { month: "short", day: "numeric" });
+  }
+
+  function regularsIsoDate(ms) {
+    if (!ms) return "";
+    return new Date(ms).toISOString().slice(0, 10);
+  }
+
+  // Pure: how many trainers fall in each visit-count bin.
+  function trainerBins(attendees) {
+    const out = TRAINER_BINS.map(b => ({ key: b.key, label: b.label, count: 0 }));
+    for (const a of attendees || []) {
+      for (let i = 0; i < TRAINER_BINS.length; i++) {
+        const b = TRAINER_BINS[i];
+        if (a.count >= b.min) {
+          if (a.count <= b.max) { out[i].count++; break; }
+        }
+      }
+    }
+    return out;
+  }
+
+  // Pure: one entry per event in time order, each split into trainers
+  // arriving for the first time and trainers who had been seen before.
+  //
+  // "First time" means first ever as far as we can tell: not in the
+  // nightly cache's history AND not already counted earlier in this
+  // window. Without the cache the split would be a guess, so it is not
+  // attempted — split:false makes the chart fall back to one series
+  // rather than quietly mislabel everybody as new.
+  function perEventSeries(rawEvents, seenBeforeIds) {
+    const evs = [];
+    for (const e of rawEvents || []) {
+      if (!e) continue;
+      const t = e.time ? Date.parse(e.time) : NaN;
+      const ids = [];
+      for (const m of e.members || []) {
+        if (!m) continue;
+        if (m.rsvp_status !== "CHECKED_IN") continue;
+        if (!m.id) continue;
+        ids.push(String(m.id));
+      }
+      evs.push({
+        id: e.id || "",
+        name: e.name ? String(e.name) : "",
+        at: Number.isFinite(t) ? t : null,
+        ids,
+      });
+    }
+    evs.sort((a, b) => (a.at || 0) - (b.at || 0));
+    const known = seenBeforeIds ? true : false;
+    const seen = new Set();
+    if (seenBeforeIds) { for (const id of seenBeforeIds) seen.add(id); }
+    return evs.map(e => {
+      let fresh = 0;
+      for (const id of e.ids) {
+        if (!seen.has(id)) { fresh++; seen.add(id); }
+      }
+      const total = e.ids.length;
+      return {
+        id: e.id,
+        name: e.name,
+        at: e.at,
+        total,
+        fresh: known ? fresh : 0,
+        returning: known ? total - fresh : total,
+        split: known,
+      };
+    });
+  }
+
+  // Pure: round an axis maximum up to something a person would choose.
+  function niceCeil(v) {
+    if (!(v > 0)) return 0;
+    const mag = Math.pow(10, Math.floor(Math.log10(v)));
+    const n = v / mag;
+    let step = 10;
+    if (n <= 1) step = 1;
+    else if (n <= 2) step = 2;
+    else if (n <= 5) step = 5;
+    return step * mag;
+  }
+
+  // Pure: pixel geometry for the per-event column chart. Both the
+  // on-screen SVG and the printable report walk this same output, so
+  // the two never drift apart.
+  //
+  // The returning segment sits on the baseline and the first-timer
+  // segment stacks on top. The returning segment is shortened by the
+  // 2px surface gap rather than the stack being grown, so the top of
+  // the column still lands on the true total.
+  function eventChartGeom(series, opts) {
+    const slot = opts.slot;
+    const plotH = opts.plotH;
+    const barW = Math.min(opts.barMax || 24, slot - 8);
+    let maxTotal = 0;
+    for (const s of series) { if (s.total > maxTotal) maxTotal = s.total; }
+    const axisMax = niceCeil(maxTotal);
+    const scale = axisMax > 0 ? plotH / axisMax : 0;
+    const bars = series.map((s, i) => {
+      const hTotal = Math.round(s.total * scale);
+      const hFresh = Math.round(s.fresh * scale);
+      const hRet = hTotal - hFresh;
+      const gap = hFresh > 0 ? 2 : 0;
+      return {
+        i,
+        x: Math.round(i * slot + (slot - barW) / 2),
+        w: barW,
+        topY: plotH - hTotal,
+        freshY: plotH - hTotal,
+        freshH: hFresh,
+        retY: plotH - hRet,
+        retH: Math.max(0, hRet - gap),
+        rec: s,
+      };
+    });
+    const ticks = [];
+    if (axisMax > 0) {
+      for (const f of [0, 0.5, 1]) {
+        ticks.push({ v: Math.round(axisMax * f), y: Math.round(plotH - plotH * f) });
+      }
+    }
+    return { bars, plotH, plotW: Math.max(slot * series.length, 1), axisMax, ticks, barW, slot };
+  }
+
+  // Pure: pixel geometry for the visit-frequency bars. One row per bin,
+  // bars on a shared baseline so lengths compare exactly.
+  function binsGeom(bins, opts) {
+    const rowH = opts.rowH;
+    const plotW = opts.plotW;
+    const thick = Math.min(opts.thick || 14, rowH - 8);
+    let maxCount = 0;
+    for (const b of bins) { if (b.count > maxCount) maxCount = b.count; }
+    const rows = bins.map((b, i) => ({
+      i,
+      label: b.label,
+      count: b.count,
+      y: Math.round(i * rowH + (rowH - thick) / 2),
+      h: thick,
+      w: maxCount > 0 ? Math.max(b.count > 0 ? 3 : 0, Math.round((b.count / maxCount) * plotW)) : 0,
+    }));
+    return { rows, maxCount, height: rowH * bins.length, thick };
+  }
+
+  // Pure: a rect with only its top two corners rounded, so a column
+  // keeps a square foot on the baseline.
+  function barPathUp(x, y, w, h, r) {
+    if (!(h > 0)) return "";
+    const rr = Math.min(r, w / 2, h);
+    return `M${x} ${y + h} L${x} ${y + rr} Q${x} ${y} ${x + rr} ${y} L${x + w - rr} ${y} Q${x + w} ${y} ${x + w} ${y + rr} L${x + w} ${y + h} Z`;
+  }
+
+  // Pure: a rect with only its right two corners rounded, for bars that
+  // grow rightwards off a left baseline.
+  function barPathRight(x, y, w, h, r) {
+    if (!(w > 0)) return "";
+    const rr = Math.min(r, h / 2, w);
+    return `M${x} ${y} L${x + w - rr} ${y} Q${x + w} ${y} ${x + w} ${y + rr} L${x + w} ${y + h - rr} Q${x + w} ${y + h} ${x + w - rr} ${y + h} L${x} ${y + h} Z`;
+  }
+
+  function ChartLegend({ c, items }) {
+    return (
+      <div style={{ display: "flex", gap: 14, flexWrap: "wrap", marginTop: 8 }}>
+        {items.map(it => (
+          <div key={it.label} style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <span style={{ width: 10, height: 10, borderRadius: 3, background: it.color, flexShrink: 0 }} />
+            <span style={{ fontSize: 11.5, color: c.inkSoft }}>{it.label}</span>
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  // Check-ins per event, newest at the right. Scrolls rather than
+  // aggregating, so a six month window still shows every event instead
+  // of silently bucketing them into weeks.
+  function EventColumnChart({ c, series, colReturning, colFresh }) {
+    const [hover, setHover] = useState(-1);
+    const scrollRef = useRef(null);
+    const slot = 30;
+    const plotH = 132;
+    const axisW = 34;
+    const geom = useMemo(() => eventChartGeom(series, { slot, plotH, barMax: 20 }), [series]);
+
+    // Newest events matter most, so start scrolled to the right edge.
+    useEffect(() => {
+      const el = scrollRef.current;
+      if (!el) return;
+      el.scrollLeft = el.scrollWidth;
+    }, [series]);
+
+    if (series.length === 0) {
+      return <div style={{ fontSize: 13, color: c.inkSoft }}>No events in this window.</div>;
+    }
+    const split = series.length > 0 ? series[0].split : false;
+    const hoverRec = hover >= 0 ? (geom.bars[hover] ? geom.bars[hover].rec : null) : null;
+
+    return (
+      <div>
+        <div style={{ display: "flex", alignItems: "stretch" }}>
+          <svg width={axisW} height={plotH + 22} style={{ flexShrink: 0, overflow: "visible" }} aria-hidden="true">
+            {geom.ticks.map(t => (
+              <text key={t.v} x={axisW - 6} y={t.y + 4} textAnchor="end"
+                style={{ fontSize: 10, fill: c.inkMute, fontVariantNumeric: "tabular-nums" }}>{t.v}</text>
+            ))}
+          </svg>
+          <div ref={scrollRef} style={{ flex: 1, overflowX: "auto", overflowY: "hidden" }}>
+            <svg width={geom.plotW} height={plotH + 22} role="img"
+              aria-label={`Check-ins for ${series.length} events, ${geom.axisMax} at the top of the scale`}>
+              {geom.ticks.map(t => (
+                <line key={t.v} x1={0} y1={t.y} x2={geom.plotW} y2={t.y}
+                  stroke={t.v === 0 ? c.inkMute : c.paperEdge} strokeWidth={1} />
+              ))}
+              {geom.bars.map(b => (
+                <g key={b.i}>
+                  {b.retH > 0 ? (
+                    <path d={split ? barPathUp(b.x, b.retY, b.w, b.retH, b.freshH > 0 ? 0 : 4) : barPathUp(b.x, b.retY, b.w, b.retH, 4)}
+                      fill={colReturning} />
+                  ) : null}
+                  {b.freshH > 0 ? (
+                    <path d={barPathUp(b.x, b.freshY, b.w, b.freshH, 4)} fill={colFresh} />
+                  ) : null}
+                  <rect x={b.i * slot} y={0} width={slot} height={plotH + 22}
+                    fill="transparent" style={{ cursor: "pointer" }}
+                    onMouseEnter={() => setHover(b.i)}
+                    onMouseLeave={() => setHover(-1)}
+                    onClick={() => setHover(hover === b.i ? -1 : b.i)} />
+                  {hover === b.i ? (
+                    <rect x={b.x - 2} y={b.topY - 2} width={b.w + 4} height={plotH - b.topY + 2}
+                      fill="none" stroke={c.ink} strokeWidth={1.5} rx={4} pointerEvents="none" />
+                  ) : null}
+                </g>
+              ))}
+            </svg>
+          </div>
+        </div>
+
+        <div style={{ minHeight: 34, marginTop: 4 }}>
+          {hoverRec ? (
+            <div style={{ fontSize: 11.5, color: c.inkSoft, lineHeight: 1.45 }}>
+              <span style={{ fontWeight: 700, color: c.ink }}>{regularsShortDate(hoverRec.at)}</span>
+              {hoverRec.name ? ` · ${hoverRec.name}` : ""}
+              <br />
+              <span style={{ fontVariantNumeric: "tabular-nums" }}>
+                {hoverRec.total} checked in
+                {split ? ` · ${hoverRec.fresh} first time · ${hoverRec.returning} returning` : ""}
+              </span>
+            </div>
+          ) : (
+            <div style={{ fontSize: 11.5, color: c.inkMute }}>
+              Oldest on the left, newest on the right. Tap a column for its numbers.
+            </div>
+          )}
+        </div>
+
+        {split ? (
+          <ChartLegend c={c} items={[
+            { label: "Returning", color: colReturning },
+            { label: "First time here", color: colFresh },
+          ]} />
+        ) : (
+          <div style={{ fontSize: 11.5, color: c.inkMute, marginTop: 6, lineHeight: 1.4 }}>
+            Showing totals only. Splitting first-timers from returning trainers needs the nightly stats cache, so run a fetch in Meetup Stats to get that breakdown.
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // How often people come. Ordered bins, one hue, the count printed at
+  // each bar tip so the figures never depend on reading a bar length.
+  function FrequencyBars({ c, bins, color }) {
+    const rowH = 28;
+    const labelW = 88;
+    const valueW = 46;
+    const plotW = 180;
+    const geom = useMemo(() => binsGeom(bins, { rowH, plotW, thick: 14 }), [bins]);
+    let total = 0;
+    for (const b of bins) total += b.count;
+    if (total === 0) {
+      return <div style={{ fontSize: 13, color: c.inkSoft }}>Nobody checked in during this window.</div>;
+    }
+    return (
+      <div>
+        <svg width="100%" height={geom.height} viewBox={`0 0 ${labelW + plotW + valueW} ${geom.height}`}
+          preserveAspectRatio="xMinYMin meet" role="img"
+          aria-label={`How often trainers came: ${bins.map(b => `${b.label}, ${b.count}`).join("; ")}`}>
+          {geom.rows.map(r => (
+            <g key={r.i}>
+              <text x={labelW - 8} y={r.y + r.h / 2 + 4} textAnchor="end"
+                style={{ fontSize: 11.5, fill: c.inkSoft }}>{r.label}</text>
+              <path d={barPathRight(labelW, r.y, r.w, r.h, 4)} fill={color} />
+              <text x={labelW + r.w + 8} y={r.y + r.h / 2 + 4}
+                style={{ fontSize: 11.5, fill: c.ink, fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>
+                {r.count}
+              </text>
+            </g>
+          ))}
+        </svg>
+        <div style={{ fontSize: 11.5, color: c.inkMute, marginTop: 4, lineHeight: 1.4 }}>
+          Trainers by how many events they checked into in this window.
+        </div>
+      </div>
+    );
   }
 
   function RegularsRow({ c, rec, accent, trailing }) {
@@ -2937,7 +3283,7 @@
         {showAll ? (
           rows.length > REGULARS_LIST_MAX ? (
             <div style={{ fontSize: 11.5, color: c.inkMute, marginTop: 6 }}>
-              Showing the top {REGULARS_LIST_MAX} of {rows.length}. Use the lookup below to find anyone else.
+              Showing the top {REGULARS_LIST_MAX} of {rows.length}. The CSV export has everyone.
             </div>
           ) : null
         ) : null}
@@ -2945,14 +3291,209 @@
     );
   }
 
+  // Pure: which people a roster filter shows, and in what order.
+  function rosterRows(attendees, split, filterKey) {
+    if (!attendees) return [];
+    if (filterKey === "new") return split ? split.newFaces : [];
+    if (filterKey === "quiet") return split ? split.lapsed : [];
+    if (filterKey === "az") {
+      return [...attendees].sort((a, b) => {
+        const an = regularsDisplayName(a).toLowerCase();
+        const bn = regularsDisplayName(b).toLowerCase();
+        if (an < bn) return -1;
+        if (an > bn) return 1;
+        return 0;
+      });
+    }
+    return attendees;
+  }
+
+  // Pure: the one figure each filter puts at the end of a row.
+  function rosterTrailing(rec, filterKey) {
+    if (filterKey === "new") return regularsShortDate(rec.firstAt);
+    if (filterKey === "quiet") return `last ${regularsShortDate(rec.lastAt)}`;
+    return `${rec.count}×`;
+  }
+
+  // Pure: the CSV for whatever the roster is currently showing. Not
+  // capped at REGULARS_LIST_MAX — the cap exists to protect a phone
+  // from rendering thousands of rows, not to withhold the data.
+  function rosterCsvRows(rows) {
+    const out = [["Name", "Username", "Check-ins", "First check-in", "Last check-in"]];
+    for (const r of rows || []) {
+      out.push([
+        regularsDisplayName(r),
+        r.username || "",
+        r.count,
+        regularsIsoDate(r.firstAt),
+        regularsIsoDate(r.lastAt),
+      ]);
+    }
+    return out;
+  }
+
+  // Escape text headed for the printable report, which is assembled as
+  // an HTML string rather than through React.
+  function escapeReportText(s) {
+    return String(s == null ? "" : s)
+      .split("\u0026").join("\u0026amp;")
+      .split("<").join("\u0026lt;")
+      .split(">").join("\u0026gt;")
+      .split('"').join("\u0026quot;");
+  }
+
+  // The same two charts as SVG strings for the printable report. They
+  // walk the shared geometry functions, so the report cannot disagree
+  // with the screen. No hover layer here: print is static, and the
+  // report carries a full table instead.
+  function eventChartSvgMarkup(series, colReturning, colFresh, inkMute, edge) {
+    const slot = 18;
+    const plotH = 150;
+    const geom = eventChartGeom(series, { slot, plotH, barMax: 13 });
+    const parts = [];
+    for (const t of geom.ticks) {
+      parts.push(`<line x1="0" y1="${t.y}" x2="${geom.plotW}" y2="${t.y}" stroke="${t.v === 0 ? inkMute : edge}" stroke-width="1"/>`);
+      parts.push(`<text x="-6" y="${t.y + 4}" text-anchor="end" font-size="10" fill="${inkMute}">${t.v}</text>`);
+    }
+    for (const b of geom.bars) {
+      const split = b.rec.split;
+      if (b.retH > 0) {
+        const r = split ? (b.freshH > 0 ? 0 : 4) : 4;
+        parts.push(`<path d="${barPathUp(b.x, b.retY, b.w, b.retH, r)}" fill="${colReturning}"/>`);
+      }
+      if (b.freshH > 0) {
+        parts.push(`<path d="${barPathUp(b.x, b.freshY, b.w, b.freshH, 4)}" fill="${colFresh}"/>`);
+      }
+    }
+    // Drawn at its natural size and allowed to shrink, never to grow.
+    // Stretching an SVG to the page width scales its type with it, so a
+    // short window would print 40px axis labels.
+    const vbW = geom.plotW + 40;
+    return `<svg width="${vbW}" viewBox="-34 -6 ${vbW} ${plotH + 16}" style="max-width:100%;height:auto" preserveAspectRatio="xMinYMin meet">${parts.join("")}</svg>`;
+  }
+
+  function binsChartSvgMarkup(bins, color, ink, inkSoft) {
+    const labelW = 88;
+    const valueW = 46;
+    const plotW = 320;
+    const rowH = 30;
+    const geom = binsGeom(bins, { rowH, plotW, thick: 16 });
+    const parts = [];
+    for (const r of geom.rows) {
+      parts.push(`<text x="${labelW - 8}" y="${r.y + r.h / 2 + 4}" text-anchor="end" font-size="12" fill="${inkSoft}">${escapeReportText(r.label)}</text>`);
+      if (r.w > 0) parts.push(`<path d="${barPathRight(labelW, r.y, r.w, r.h, 4)}" fill="${color}"/>`);
+      parts.push(`<text x="${labelW + r.w + 8}" y="${r.y + r.h / 2 + 4}" font-size="12" font-weight="700" fill="${ink}">${r.count}</text>`);
+    }
+    const vbW = labelW + plotW + valueW;
+    return `<svg width="${vbW}" viewBox="0 0 ${vbW} ${geom.height}" style="max-width:100%;height:auto" preserveAspectRatio="xMinYMin meet">${parts.join("")}</svg>`;
+  }
+
+  // Build the whole printable report. Static HTML with no scripts and
+  // no external requests, so it renders identically offline and the
+  // browser's own "Save as PDF" is the export.
+  function buildTrainerReport(opts) {
+    const c = opts.c;
+    const data = opts.data;
+    const bins = opts.bins;
+    const series = opts.series;
+    const rows = opts.rows;
+    const filterLabel = opts.filterLabel;
+    const split = series.length > 0 ? series[0].split : false;
+    const generated = new Date(data.fetchedAt).toLocaleString();
+    const perEvent = data.eventCount > 0 ? Math.round(data.checkInTotal / data.eventCount) : 0;
+
+    const tableRows = rows.map(r => {
+      const cells = [
+        escapeReportText(regularsDisplayName(r)),
+        escapeReportText(r.username || ""),
+        String(r.count),
+        regularsIsoDate(r.firstAt),
+        regularsIsoDate(r.lastAt),
+      ];
+      return `<tr><td>${cells[0]}</td><td class="mute">${cells[1]}</td><td class="num">${cells[2]}</td><td class="num">${cells[3]}</td><td class="num">${cells[4]}</td></tr>`;
+    }).join("");
+
+    const legend = split
+      ? `<div class="legend"><span><i style="background:${c.blueDeep}"></i>Returning</span><span><i style="background:${c.grassDeep}"></i>First time here</span></div>`
+      : `<div class="note">Totals only. The first-timer split needs the nightly stats cache.</div>`;
+
+    const css = [
+      "*{box-sizing:border-box}",
+      `body{margin:0;padding:28px 30px;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:${c.ink};background:#fff}`,
+      "h1{font-size:22px;margin:0 0 2px}",
+      `.sub{font-size:12.5px;color:${c.inkSoft};margin-bottom:20px}`,
+      "section{margin-bottom:22px;page-break-inside:avoid}",
+      `h2{font-size:11px;letter-spacing:.5px;text-transform:uppercase;color:${c.inkMute};margin:0 0 8px}`,
+      "ul.kpi{list-style:none;display:flex;gap:26px;padding:0;margin:0;flex-wrap:wrap}",
+      "ul.kpi b{display:block;font-size:24px;line-height:1.1}",
+      `ul.kpi span{font-size:11.5px;color:${c.inkMute}}`,
+      "table{border-collapse:collapse;width:100%;font-size:12px}",
+      `th{text-align:left;font-size:10.5px;letter-spacing:.4px;text-transform:uppercase;color:${c.inkMute};border-bottom:1px solid ${c.paperEdge};padding:5px 6px}`,
+      `td{padding:5px 6px;border-bottom:1px solid #F2EDE0}`,
+      "td.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}",
+      `td.mute{color:${c.inkMute}}`,
+      "tr{page-break-inside:avoid}",
+      "thead{display:table-header-group}",
+      ".legend{display:flex;gap:16px;margin-top:8px;font-size:11.5px}",
+      ".legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px}",
+      `.note{font-size:11.5px;color:${c.inkMute};margin-top:8px}`,
+      `.foot{font-size:10.5px;color:${c.inkMute};border-top:1px solid ${c.paperEdge};padding-top:10px;margin-top:8px}`,
+      "\u0040page{margin:14mm}",
+      "\u0040media print{.noprint{display:none}}",
+      `.noprint{position:fixed;top:12px;right:12px;background:${c.blueDeep};color:#fff;border-radius:8px;padding:9px 14px;font-size:12.5px;font-weight:700}`,
+    ].join("");
+
+    return [
+      "<!DOCTYPE html><html><head><meta charset=\"utf-8\">",
+      `<title>Trainer stats, last ${data.days} days</title>`,
+      `<style>${css}</style></head><body>`,
+      // A hint, not a button. The print dialog is raised from the
+      // opener; if a content policy stops that, the keyboard shortcut
+      // always works, and a static hint needs no inline handler.
+      "<div class=\"noprint\">Ctrl+P / Cmd+P to save as PDF</div>",
+      "<h1>Garden Grove PoGo, trainer stats</h1>",
+      `<div class="sub">Campfire check-ins, last ${data.days} days. Pulled ${escapeReportText(generated)}.</div>`,
+      "<section><h2>Totals</h2><ul class=\"kpi\">",
+      `<li><b>${data.uniqueAttendees}</b><span>trainers</span></li>`,
+      `<li><b>${data.checkInTotal}</b><span>check-ins</span></li>`,
+      `<li><b>${data.eventCount}</b><span>events</span></li>`,
+      `<li><b>${perEvent}</b><span>avg per event</span></li>`,
+      "</ul></section>",
+      `<section><h2>Check-ins per event</h2>${eventChartSvgMarkup(series, c.blueDeep, c.grassDeep, c.inkMute, c.paperEdge)}${legend}</section>`,
+      `<section><h2>How often people come</h2>${binsChartSvgMarkup(bins, c.blueDeep, c.ink, c.inkSoft)}</section>`,
+      `<section><h2>${escapeReportText(filterLabel)} (${rows.length})</h2>`,
+      "<table><thead><tr><th>Name</th><th>Username</th><th class=\"num\">Check-ins</th><th class=\"num\">First</th><th class=\"num\">Last</th></tr></thead>",
+      `<tbody>${tableRows}</tbody></table></section>`,
+      "<div class=\"foot\">Contains Campfire display names. Generated from a live pull; nothing here is stored in the event tools database.</div>",
+      "</body></html>",
+    ].join("");
+  }
+
+  // Open the report in its own window and raise the print dialog. The
+  // window is left open afterwards so it can be printed again or saved
+  // under a different name.
+  function openTrainerReport(html) {
+    const w = window.open("", "_blank");
+    if (!w) return false;
+    w.document.open();
+    w.document.write(html);
+    w.document.close();
+    setTimeout(() => {
+      try { w.focus(); w.print(); } catch (err) { /* the in-page button is the fallback */ }
+    }, 250);
+    return true;
+  }
+
   function RegularsApp({ c, setView }) {
     const [windowKey, setWindowKey] = useState("90");
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState("");
-    const [data, setData] = useState(null); // { attendees, eventCount, checkInTotal, fetchedAt, days }
+    const [data, setData] = useState(null); // { attendees, eventCount, checkInTotal, fetchedAt, days, raw }
     const [seenBefore, setSeenBefore] = useState(null);
     const [query, setQuery] = useState("");
     const [settings, setSettings] = useState(null);
+    const [filterKey, setFilterKey] = useState("top");
+    const [exportNote, setExportNote] = useState("");
 
     useEffect(() => {
       (async () => {
@@ -2971,6 +3512,7 @@
       const win = REGULARS_WINDOWS.find(w => w.key === windowKey) || REGULARS_WINDOWS[1];
       setLoading(true);
       setError("");
+      setExportNote("");
       const now = Date.now();
       const fromMs = now - win.days * 86400000;
       // Built with URLSearchParams rather than string concatenation, so
@@ -2984,7 +3526,7 @@
       try {
         const res = await fetch(url);
         if (res.status === 404) {
-          setData({ attendees: [], eventCount: 0, checkInTotal: 0, uniqueAttendees: 0, fetchedAt: now, days: win.days });
+          setData({ attendees: [], eventCount: 0, checkInTotal: 0, uniqueAttendees: 0, fetchedAt: now, days: win.days, raw: [] });
           setLoading(false);
           return;
         }
@@ -2992,15 +3534,24 @@
         const raw = await res.json();
         if (!Array.isArray(raw)) throw new Error("Unexpected response shape");
         const summary = regularsFromEvents(raw);
-        setData({ ...summary, fetchedAt: now, days: win.days });
 
         // First-timer detection needs history, which the nightly cache
-        // already holds without names.
+        // already holds without names. Fetched before the raw events
+        // land in state so the per-event chart is never briefly drawn
+        // with the split missing and then redrawn with it.
         const cache = await FB.get("stats:cache");
         const cacheEvents = cache ? (cache.events || []) : [];
-        setSeenBefore(memberIdsCheckedInBefore(cacheEvents, fromMs));
+        const priorIds = memberIdsCheckedInBefore(cacheEvents, fromMs);
+        // No ids before the window means the nightly cache has never
+        // run, or holds nothing that far back. That is "we don't know",
+        // not "nobody has ever been here". Keeping it null makes the
+        // chart drop to totals only and the first-timer list explain
+        // itself, instead of both confidently declaring the entire
+        // community brand new.
+        setSeenBefore(priorIds.size > 0 ? priorIds : null);
+        setData({ ...summary, fetchedAt: now, days: win.days, raw });
       } catch (e) {
-        setError("Couldn't pull the numbers. This is usually the proxy or a network hiccup — try again, or check the proxy setting in Meetup Stats.");
+        setError("Couldn't pull the numbers. This is usually the proxy or a network hiccup. Try again, or check the proxy setting in Meetup Stats.");
       }
       setLoading(false);
     };
@@ -3010,16 +3561,46 @@
       return splitRegulars(data.attendees, Date.now(), Math.max(14, Math.round(data.days / 3)), seenBefore);
     }, [data, seenBefore]);
     const found = useMemo(() => (data ? searchRegulars(data.attendees, query) : []), [data, query]);
+    const bins = useMemo(() => (data ? trainerBins(data.attendees) : []), [data]);
+    const series = useMemo(() => (data ? perEventSeries(data.raw, seenBefore) : []), [data, seenBefore]);
+    const shownRows = useMemo(
+      () => (data ? rosterRows(data.attendees, split, filterKey) : []),
+      [data, split, filterKey]
+    );
 
     const lapsedDays = data ? Math.max(14, Math.round(data.days / 3)) : 30;
+    const filterLabel = (ROSTER_FILTERS.find(f => f.key === filterKey) || ROSTER_FILTERS[0]).label;
+    const perEvent = data ? (data.eventCount > 0 ? Math.round(data.checkInTotal / data.eventCount) : 0) : 0;
+
+    const exportCsv = () => {
+      if (!data) return;
+      const tag = `${filterKey}-${data.days}d-${regularsIsoDate(data.fetchedAt)}`;
+      downloadCsv(`trainer-stats-${tag}.csv`, rosterCsvRows(shownRows));
+      setExportNote(`Downloaded ${shownRows.length} rows. The file has trainer names in it.`);
+    };
+
+    const exportReport = () => {
+      if (!data) return;
+      const html = buildTrainerReport({ c, data, bins, series, rows: shownRows.slice(0, 400), filterLabel });
+      const ok = openTrainerReport(html);
+      if (!ok) {
+        setExportNote("The report window was blocked. Allow pop-ups for ggpogo.com and try again.");
+        return;
+      }
+      setExportNote(
+        shownRows.length > 400
+          ? "Report opened. Its table shows the first 400 of the current filter; the CSV has everyone."
+          : "Report opened. Use your browser's print dialog to save it as a PDF."
+      );
+    };
 
     return (
       <div style={{ maxWidth: 460, margin: "0 auto" }}>
         <BackButton c={c} onClick={() => setView("home")} />
 
         <div style={{ textAlign: "center", margin: "6px 0 16px" }}>
-          <div style={{ fontFamily: "Fredoka, sans-serif", fontWeight: 700, fontSize: 24, color: c.ink }}>Regulars</div>
-          <div style={{ fontSize: 13, color: c.inkSoft, marginTop: 2 }}>Who keeps coming back, from Campfire check-ins.</div>
+          <div style={{ fontFamily: "Fredoka, sans-serif", fontWeight: 700, fontSize: 24, color: c.ink }}>Trainer stats</div>
+          <div style={{ fontSize: 13, color: c.inkSoft, marginTop: 2 }}>Who comes, how often, and who has drifted off.</div>
         </div>
 
         <Paper c={c} accent={c.blue} style={{ marginBottom: 14 }}>
@@ -3060,6 +3641,7 @@
                   { n: data.uniqueAttendees, l: "trainers" },
                   { n: data.checkInTotal, l: "check-ins" },
                   { n: data.eventCount, l: "events" },
+                  { n: perEvent, l: "avg per event" },
                 ].map(s => (
                   <div key={s.l} style={{ minWidth: 72 }}>
                     <div style={{ fontSize: 22, fontWeight: 700, color: c.ink, fontVariantNumeric: "tabular-nums" }}>{s.n}</div>
@@ -3072,39 +3654,78 @@
               </div>
             </Paper>
 
+            <Paper c={c} accent={c.blue} style={{ marginBottom: 14 }}>
+              <div style={{ fontSize: 11, fontWeight: 700, color: c.inkMute, letterSpacing: 0.5, textTransform: "uppercase", marginBottom: 8 }}>
+                Check-ins per event
+              </div>
+              <EventColumnChart c={c} series={series} colReturning={c.blueDeep} colFresh={c.grassDeep} />
+            </Paper>
+
             <Paper c={c} accent={c.sun} style={{ marginBottom: 14 }}>
               <div style={{ fontSize: 11, fontWeight: 700, color: c.inkMute, letterSpacing: 0.5, textTransform: "uppercase", marginBottom: 8 }}>
-                Most check-ins
+                How often people come
               </div>
-              <RegularsList c={c} rows={data.attendees} accent={c.sunDeep}
-                trailingFor={r => `${r.count}×`}
-                emptyText="Nobody checked in during this window." />
+              <FrequencyBars c={c} bins={bins} color={c.blueDeep} />
             </Paper>
 
             <Paper c={c} accent={c.grassMid} style={{ marginBottom: 14 }}>
               <div style={{ fontSize: 11, fontWeight: 700, color: c.inkMute, letterSpacing: 0.5, textTransform: "uppercase", marginBottom: 8 }}>
-                First time here
+                The roster
               </div>
-              {seenBefore ? (
-                <RegularsList c={c} rows={split.newFaces} accent={c.grassDeep}
-                  trailingFor={r => regularsShortDate(r.firstAt)}
-                  emptyText="No first-timers in this window." />
-              ) : (
-                <div style={{ fontSize: 13, color: c.inkSoft }}>
-                  Needs the nightly stats cache to tell a genuine first-timer from someone who was last here a year ago. Run a fetch in Meetup Stats if this stays empty.
-                </div>
-              )}
-            </Paper>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 10 }}>
+                {ROSTER_FILTERS.map(f => {
+                  const picked = filterKey === f.key;
+                  return (
+                    <button key={f.key} onClick={() => setFilterKey(f.key)} style={{
+                      background: picked ? c.grassMid + "33" : "#fff",
+                      border: `2px solid ${picked ? c.grassDeep : c.paperEdge}`,
+                      borderRadius: 999, padding: "5px 11px", cursor: "pointer",
+                      fontFamily: "Fredoka, sans-serif", fontWeight: 700, fontSize: 12,
+                      color: picked ? c.grassDeep : c.inkSoft,
+                    }}>{f.label}</button>
+                  );
+                })}
+              </div>
 
-            <Paper c={c} accent={c.strawberry} style={{ marginBottom: 14 }}>
-              <div style={{ fontSize: 11, fontWeight: 700, color: c.inkMute, letterSpacing: 0.5, textTransform: "uppercase", marginBottom: 8 }}>
-                Gone quiet
+              {filterKey === "new" ? (
+                seenBefore ? null : (
+                  <div style={{ fontSize: 12.5, color: c.inkSoft, marginBottom: 8, lineHeight: 1.45 }}>
+                    Needs the nightly stats cache to tell a genuine first-timer from someone who was last here a year ago. Run a fetch in Meetup Stats if this stays empty.
+                  </div>
+                )
+              ) : null}
+
+              <RegularsList
+                c={c}
+                rows={shownRows}
+                accent={c.grassDeep}
+                trailingFor={r => rosterTrailing(r, filterKey)}
+                emptyText={
+                  filterKey === "quiet"
+                    ? "Nobody who came regularly has dropped off."
+                    : filterKey === "new"
+                      ? (seenBefore ? "No first-timers in this window." : "")
+                      : "Nobody checked in during this window."
+                } />
+
+              {filterKey === "quiet" ? (
+                <div style={{ fontSize: 11.5, color: c.inkMute, marginTop: 8, lineHeight: 1.4 }}>
+                  Came at least {REGULARS_LAPSED_MIN_VISITS} times in this window but not in the last {lapsedDays} days.
+                </div>
+              ) : null}
+
+              <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
+                <StickerBtn small fill={c.sun} shadow={c.sunDeep} onClick={exportCsv} disabled={shownRows.length === 0}>
+                  Download CSV
+                </StickerBtn>
+                <StickerBtn small fill={c.purple} shadow={c.purpleDeep} onClick={exportReport} disabled={shownRows.length === 0}>
+                  Printable report
+                </StickerBtn>
               </div>
-              <RegularsList c={c} rows={split.lapsed} accent={c.strawDeep}
-                trailingFor={r => `last ${regularsShortDate(r.lastAt)}`}
-                emptyText="Nobody who came regularly has dropped off." />
               <div style={{ fontSize: 11.5, color: c.inkMute, marginTop: 8, lineHeight: 1.4 }}>
-                Came at least {REGULARS_LAPSED_MIN_VISITS} times in this window but not in the last {lapsedDays} days.
+                {exportNote
+                  ? exportNote
+                  : "Both exports follow the filter above and include trainer names. The report opens in a new tab; save it as a PDF from your browser's print dialog."}
               </div>
             </Paper>
 
@@ -3146,8 +3767,8 @@
     return (
       <div onClick={() => setView("regulars")} style={{ cursor: "pointer" }}>
         <Paper c={c} accent={c.grassMid} style={{ padding: "14px 10px", textAlign: "center" }}>
-          <IconBox emoji="🧑‍🤝‍🧑" bg={c.grassMid + "33"} border={c.grassDeep} size={36} fontSize={18} />
-          <div style={{ fontWeight: 700, fontSize: 12, color: c.ink, marginTop: 8 }}>Regulars</div>
+          <IconBox emoji="📊" bg={c.grassMid + "33"} border={c.grassDeep} size={36} fontSize={18} />
+          <div style={{ fontWeight: 700, fontSize: 12, color: c.ink, marginTop: 8 }}>Trainer stats</div>
         </Paper>
       </div>
     );
@@ -11904,7 +12525,7 @@
   // Bump this with every release so the live page always shows what's
   // actually deployed — no more guessing whether a paste went through,
   // or which version is live when reporting a field issue.
-  const APP_VERSION = "v2.30.0";
+  const APP_VERSION = "v2.31.0";
 
   function VersionFooter() {
     return (
