@@ -52,6 +52,7 @@ As of 2026-09, root files are organized into per-project folders instead of sitt
 | `workers/campfire-cors-proxy-worker.js` | Campfire Tools CORS proxy + scheduled stats refresh (Cloudflare Worker) |
 | `workers/CALENDAR-SYNC-STATUS.md` | Calendar Sync retirement record — **the Worker is gone**, see below |
 | `commit.bat` | Version tagging + push automation (root — run from repo root) |
+| `apps-script/monthly-codes-import/` | Daily Apps Script that adds the CA team's monthly passcodes to `cd:codes` (runs in gardengrovepogo@gmail.com) |
 
 **`ggpogo-site-styles.css` and `ggpogo-site-styles-CHANGELOG.md` are no longer in this repo.** The site-wide stylesheet migrated to the separate `ggpogo-website` repo (`deliverables/ggpogo-site-styles.css`, `docs/CHANGELOG.md`) as part of the 3a redesign — see that repo's handoff doc. Don't recreate these files here.
 
