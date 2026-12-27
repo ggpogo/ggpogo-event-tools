@@ -661,3 +661,36 @@ The member shape is unchanged: `id`, `username`, `display_name`, `avatar_url`, `
 **Still genuinely untested:** the `CHECKED_IN` transition itself, because the test event is four days out and nobody has checked in yet, and the Firebase write path. The first real use should still be at an event with time to spare.
 
 **No Firebase rules change and no new paths.**
+
+### v2.37.0 — The report can finally show three years
+The printable report could only ever see twelve months, because it inherited Trainer stats' window. The nightly cache has held every event since January 2024 the whole time, and nothing was reading it for history.
+
+This started as a question about whether Trainer stats and Meetup Stats should merge. They shouldn't, and the v2.33.0 reasoning still holds: different refresh models on one screen is a different kind of confusing, not less of it. But the question was pointing at something real. The artifact that actually goes to a parks department or a sponsor is the report, and the report could only see what Trainer stats could see.
+
+#### Year by year
+
+A new section with a chart, a table and the change between the first and last charted year. It joins the community preset. It reads `stats:cache`, which carries no names, so it adds nothing to a no-names report's exposure and costs no extra network call. The cache was already being read on that screen for first-timer detection; it was simply being reduced to an id set and thrown away.
+
+`yearlyHistory` buckets by Pacific calendar year, excludes events that have not happened yet, and takes an optional venue centre. Passing no centre is club-wide, which is what "All locations" does.
+
+#### Why it charts from 2025
+
+Campfire check-in rewards arrived with Community Ambassador status in January 2025: checking in started paying 500 XP and a Timed Research. Before that it paid nothing. The club's own figures show what that means — 2024 averages 9.4 check-ins per event against 141 in 2026, and the group was not a fifteenth of its current size in 2024. Those counts measure how many people used the app, not how many turned up.
+
+Charting across that boundary would show a jump that is mostly a change in measurement. In front of a partner that is worse than showing less: anyone who works it out discounts the rest of the page. So the chart starts at 2025, 2024 stays in the table greyed out, and the report says in plain words that real attendance that year was higher than the figure shown. The clean comparison, same incentive regime on both sides, is 15,870 to 24,348 across 2025 and 2026, and the section states it.
+
+#### The cache was throwing away what the report needed
+
+The cron's slim mapping kept `id`, `name`, `time`, `url` and members reduced to `{id, rsvp_status}`. No `address`, no `lat`, no `long`, no `end_time`. Of 553 cached events, zero carried a location, which is why cached history could not be filtered to one venue. A report arguing foot traffic to Garden Grove Park cannot honestly carry a club-wide trend line next to that claim.
+
+Worker **v1.3.0** keeps those four fields, and the app's own `cacheEvents` had to change identically or a manual fetch would quietly write a different shape than the nightly one. Measured cost is about 119 bytes an event, roughly 64KB across 553 events, against a cache already past 5MB. None of the added fields name anyone, so the privacy shape of the node is unchanged.
+
+A cache written by the older cron still works: `yearlyHistory` reports `locatable: false` and the report says the yearly figures are club-wide because the saved history does not record where events were held, rather than silently widening a park report.
+
+#### Two things the screenshot caught that assertions did not
+
+Chart value labels printed raw counts. Fine for bin counts in the hundreds; next to a table showing "24,348" a chart showing "24348" just looks careless. Now formatted. That immediately caused the second problem: the extra separator pushed the longest label past the chart's fixed 46px value gutter and the last digit was clipped at the viewBox edge. The gutter is now sized to the widest value actually being drawn. A Playwright pass that measures every label's bounding box against its SVG's width now guards it.
+
+The report footer claimed everything was "generated from a live pull" and that nothing was stored in the database. With this section present, neither half is true. It now names the nightly copy as the source of the yearly figures when that section is included, and says the copy holds no names.
+
+**No Firebase rules change and no new paths.**

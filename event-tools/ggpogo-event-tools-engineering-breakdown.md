@@ -968,3 +968,33 @@ This is the general lesson. The host gate shipped the day before with careful, s
 **Still open.** The `CHECKED_IN` transition and the Firebase write remain untested, because the test event is four days out and nobody has checked in. That residue is small and honest, and it is the part that genuinely needs a meetup.
 
 No Firebase rules change, no new paths.
+
+---
+
+## Session: three years in the report (v2.37.0 / Worker v1.3.0)
+
+Eric asked whether Trainer stats and Meetup Stats should be merged, given how useful both are when presenting to a sponsor or a parks department. The answer to the question as asked is no, and the v2.33.0 reasoning survives: the two screens have genuinely different refresh models, and one screen with two freshness rules trades one confusion for another. But the question was aimed next to the real problem rather than at it.
+
+**Find the artifact, then ask what it can see.** What goes to a third party is not either screen, it is the printable report. The report draws only from Trainer stats, which windows at twelve months. Meanwhile `stats:cache` had been holding every event since 2024-01-24 the whole time, four days after the club's first meetup, and the Trainer stats screen was already reading it on every pull for first-timer detection, reducing it to a set of member ids and discarding the rest. Three years of history were loaded in memory on the exact screen that builds the report, and nothing looked at them.
+
+**Then he asked the better question: why two refresh models at all?** Topi's API is the single source for both, so the split is accumulated decisions rather than a property of the data. Two reasons existed and both turned out to be weaker than recorded. The build plan said an all-time pull with names was too large to serve the browser; measured today it is 553 events, 59,540 member rows, 4.5 seconds through the Worker. Large, not prohibitive. The second reason was never written down at all: the cron's slim mapping drops `address`, `lat` and `long`, so of 553 cached events exactly zero can be placed. That, not payload size, is what stopped the cached history being venue-scoped, and it is a line in a file rather than a constraint.
+
+This matters because of what the report argues. Venue scoping exists so a parks conversation is about that park. A club-wide trend line sitting next to a park-specific headline is the kind of mismatch that costs the whole document its credibility when someone notices.
+
+**On the growth curve, the honest reading cut against the impressive number.** The cache shows 1,532 check-ins in 2024 against 24,348 in 2026. Eric supplied the cause: he became a Community Ambassador in January 2025, which enabled check-in rewards. Niantic's own Campfire documentation confirms Ambassador-hosted meetups carry a rewards icon and pay 500 XP plus a Timed Research for checking in. Before that, checking in paid nothing.
+
+So the 2024 to 2025 jump is mostly a measurement change, and plotting it would overstate the case on a number that does not survive a question. The chart starts at 2025, 2024 stays in the table greyed, and the caveat says attendance that year was higher than the figure shown. The surviving comparison, same incentive regime on both sides, is still +53 percent. Showing less is the stronger document.
+
+**The screenshot earned its place again.** Two defects got through every assertion. Chart value labels printed raw integers, which looked fine for bin counts and careless beside a table formatted with separators. Formatting them then pushed the longest label past a fixed 46px value gutter, clipping the final digit at the viewBox edge. Both were invisible to the transform, the scope check and 100 logic assertions, and obvious on sight. The gutter now sizes to the widest value drawn, and a Playwright pass measures every label's bounding box against its SVG width so the next person does not rediscover it.
+
+**A harness can pass without testing anything.** The 2,047-combination privacy brute force went green the moment the new section was registered, because the shared `build()` helper never passed a `history` object, so the section rendered nothing in all 2,047 of them. Fixed by giving the helper a real history built from events that carry display names, so a leak would actually show. This is the second time this session a test suite has silently covered less than it appeared to; the first was the component extractor missing `async function`.
+
+**The footer had started lying.** It claimed the report was generated from a live pull and that nothing in it was stored in the database. With a section sourced from the nightly cache, both halves are false. It now names the cache when that section is present, and says the cache holds no names.
+
+**Files touched**
+
+- `workers/campfire-cors-proxy-worker.js` — v1.2.0 → v1.3.0. The scheduled handler's slim mapping keeps `end_time`, `address`, `lat` and `long`. The trailing notes record that Trainer stats stays live by decision, and that the all-time pull has now been measured.
+- `event-tools/event-tools.html` — v2.36.0 → v2.37.0. New `CHECKIN_REWARDS_FROM_YEAR` and `yearlyHistory`. New `history` report section, in the community preset. `cacheEvents` matches the cron. `binsChartSvgMarkup` formats values and sizes its gutter. Footer provenance corrected. `RegularsApp` keeps the cached events and derives a venue-scoped history.
+- `event-tools/ggpogo-event-tools-CHANGELOG.md`, `...-engineering-breakdown.md` — this release.
+
+**Verification.** Transform, `node --check`, scope check, 29 new assertions on `yearlyHistory` including the Pacific year boundary and a pre-v1.3.0 cache, 71 in the section suite, 14 on the Worker's slim mapping including four that assert no names survive it, 2,047 privacy combinations, and a rendered report inspected by eye and by bounding box.

@@ -1,5 +1,5 @@
 // Garden Grove PoGo — Campfire Tools proxy + scheduled stats refresh
-// v1.2.0
+// v1.3.0
 //
 // Two jobs in one Worker:
 //
@@ -423,6 +423,17 @@ export default {
       id: e.id,
       name: e.name,
       time: e.time,
+      // Added in v1.3.0. end_time gives person-hours; address, lat and
+      // long are what let the cached history be filtered to one venue.
+      // Without them the three years in this cache are club-wide only,
+      // so a report claiming foot traffic to a particular park could
+      // not actually be scoped to that park. None of these name anyone,
+      // so the privacy shape of this node is unchanged. Cost is roughly
+      // a hundred bytes an event against a cache already past 5 MB.
+      end_time: e.end_time,
+      address: e.address,
+      lat: e.lat,
+      long: e.long,
       url: e.url,
       members: (e.members || []).map(m => ({ id: m.id, rsvp_status: m.rsvp_status })),
     }));
@@ -463,12 +474,20 @@ export default {
 //
 // What remains is smaller:
 //
-//   * The regulars panel still makes a live, name-bearing call for
-//     every pull. It does not have to. The scheduled handler already
-//     walks the full member list server-side once a day; if it wrote
-//     names to a host-only node, the historical view could read that
-//     instead and the browser would ask this Worker for a name only
-//     during a live raffle. Less traffic, fewer places names travel.
+//   * SETTLED 2026-12-27, do not reopen. It was proposed here that the
+//     regulars panel stop making a live, name-bearing call and read a
+//     host-only node written by this cron instead. Don't. Trainer stats
+//     pulls live with names on purpose: raffles and giveaways are drawn
+//     from who is actually checked in right now, and nightly data
+//     cannot answer that. The exposure the idea was meant to reduce is
+//     already closed by the host gate above. If the traffic ever truly
+//     needs cutting, fetch names lazily when the roster or report is
+//     opened rather than taking the screen off live data.
+//
+//   * The all-time pull with names was assumed too large to serve the
+//     browser. Measured 2026-12-27: 553 events, 59,540 member rows,
+//     4.5 seconds through this Worker. Large, but not the blocker it
+//     was written up as.
 //
 //   * isHostUid costs one Firebase round trip per gated request. Fine
 //     at this volume. If it ever stops being fine, cache the uid-to-host
