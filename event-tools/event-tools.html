@@ -1,27 +1,23 @@
 <!--
-  v2.39.0 - One Stats screen, one period control
-  Two tiles with the same icon were two tiles too many, and the two
-  screens behind them had opposite halves of the same feature: Trainer
-  stats had presets and no custom dates, Meetup Stats had custom dates
-  and no presets.
-  - NEW: a single Stats tile opening a panel with Meetups and Trainers
-    tabs. The period and the venue live above the tabs, so both views
-    answer for the same selection. The old /stats and /regulars routes
-    still resolve, so bookmarks and the cross-links keep working.
-  - NEW period control, shared: 30 / 60 / 90 / 180 / 365 days, month to
-    date, year to date, any calendar quarter back to the club's first
-    event, and a custom pair of dates. The choice is remembered.
-  - Every boundary is Pacific, including across both daylight-saving
-    changes. A quarter that starts an hour late puts an evening meetup
-    in the wrong quarter, and nobody notices until two reports disagree.
-  - Custom ranges treat the end date as inclusive. An end of 31 March
-    runs to the instant 1 April begins, so an event at 11:50 PM on the
-    31st counts. Taking it literally would silently drop the last day.
-  - Meetup Stats can now be scoped to a venue, which it never could.
-    Event summaries carry coordinates for the first time, so the two
-    tabs select exactly the same events for the same selection. That is
-    asserted directly rather than assumed.
-  - A wide window warns before you pull it, rather than after.
+  v2.40.0 - Biggest events, and a venue note that knows when to stay quiet
+  Two report changes, both aimed at what a sponsor or a parks officer
+  actually reads.
+  - NEW section, "Biggest events": the five best-attended events in the
+    period, with dates and check-in counts. It replaces the single
+    "Busiest event" in the community preset. One big day invites the
+    question of whether it was a fluke; the next four rows answer it.
+    Busiest stays available for anyone who wants just the one.
+  - NEW, conditional: when the period covers a year in which most of the
+    group's events were held somewhere else, the report says so and
+    gives both counts. The community moved from a smaller park to
+    Garden Grove Park in 2025, so 35 events here in 2024 is this
+    venue's starting point rather than a quiet year, and a reader who
+    works that out unaided discounts the rest of the page.
+  - It is computed from the years actually in the report, not
+    hardcoded. A report covering only 2026, or a year to date, says
+    nothing about a move that happened before the period begins. That
+    is asserted four ways, including the year-to-date case.
+  - Nothing in either section names a person.
   - No Firebase rules change and no new paths.
 -->
 <div id="ggpogo-event-tools-root" style="min-height: 100vh; width: 100%;"></div>
@@ -3275,6 +3271,7 @@
     { key: "perEvent", label: "Check-ins per event", blurb: "One column per event across the window." },
     { key: "frequency", label: "How often people come", blurb: "Trainers grouped by how many events they attended." },
     { key: "busiest", label: "Busiest event", blurb: "The single best-attended event in the window." },
+    { key: "topEvents", label: "Biggest events", blurb: "The five best-attended events in the window. One big day can look like a fluke; five reads as a pattern." },
     { key: "hours", label: "Time spent here", blurb: "Scheduled person-hours at the venue, the unit a parks department budgets in." },
     { key: "pattern", label: "When we're there", blurb: "Which days and times, for asks about lighting, restrooms or parking." },
     { key: "tenure", label: "How long, and how loyal", blurb: "Years running and lifetime loyalty. Club-wide, cannot be scoped to one venue." },
@@ -3298,7 +3295,9 @@
       // 171 columns on a printed page, roughly two pixels each, and
       // nothing in it can be read. It stays on screen, where it scrolls
       // and a column can be tapped, and in the internal preset.
-      sections: ["headline", "totals", "history", "growth", "hours", "frequency", "busiest", "pattern"],
+      // topEvents rather than busiest: a single number invites "was that
+      // a one-off?", and the answer is the next four rows.
+      sections: ["headline", "totals", "history", "growth", "hours", "frequency", "topEvents", "pattern"],
     },
     {
       key: "internal",
@@ -3668,6 +3667,63 @@
       loneDownPrevEvents: lone !== null ? prev.events[lone] : null,
       loneDownLatestEvents: lone !== null ? latest.events[lone] : null,
     };
+  }
+
+  const TOP_EVENTS_COUNT = 5;
+
+  // Pure: the best-attended events in a set, biggest first. Names of
+  // events, never names of people.
+  function topEventsByCheckIns(rawEvents, limit) {
+    const n = typeof limit === "number" ? limit : TOP_EVENTS_COUNT;
+    const rows = [];
+    for (const e of rawEvents || []) {
+      if (!e) continue;
+      let total = 0;
+      for (const m of e.members || []) {
+        if (!m) continue;
+        if (m.rsvp_status === "CHECKED_IN") total++;
+      }
+      if (total <= 0) continue;
+      const t = e.time ? Date.parse(e.time) : NaN;
+      rows.push({ name: e.name || "Unnamed event", at: Number.isFinite(t) ? t : null, total });
+    }
+    rows.sort((a, b) => {
+      if (b.total !== a.total) return b.total - a.total;
+      // Same size: the older one first, so the order is stable rather
+      // than whatever the API happened to return.
+      if (a.at === null) return 1;
+      if (b.at === null) return -1;
+      return a.at - b.at;
+    });
+    return rows.slice(0, n);
+  }
+
+  // Pure: the years inside this report where the group was mostly
+  // somewhere else.
+  //
+  // Eric moved the community from a smaller park to Garden Grove Park
+  // in 2025. A report covering 2024 should say so, because 35 events
+  // there that year is a starting point and not a slump. A report
+  // covering only 2026 should not: the move is older than the period
+  // and mentioning it is noise. So this is computed from the years
+  // actually in the report rather than hardcoded.
+  const VENUE_MAJORITY = 0.5;
+
+  function venueChangeYears(scopedRows, clubRows) {
+    if (!scopedRows) return [];
+    if (!clubRows) return [];
+    const club = new Map();
+    for (const r of clubRows) club.set(r.year, r);
+    const out = [];
+    for (const r of scopedRows) {
+      const all = club.get(r.year);
+      if (!all) continue;
+      if (!(all.events > 0)) continue;
+      const share = r.events / all.events;
+      if (share >= VENUE_MAJORITY) continue;
+      out.push({ year: r.year, here: r.events, clubWide: all.events, share });
+    }
+    return out;
   }
 
   function trainerBins(attendees) {
@@ -4465,6 +4521,8 @@
         // series turns a comparison into a thicket, and the table below
         // carries every year anyway.
         const monthly = opts.monthly;
+      // Club-wide yearly counts, used only to decide whether this venue
+      // was the group's main home in each year shown.
         let cmp = null;
         if (monthly) {
           const drawable = monthly.years.filter(y => Number(y.year) >= CHECKIN_REWARDS_FROM_YEAR);
@@ -4543,6 +4601,18 @@
             caveats.push(`These yearly figures are club-wide rather than limited to ${escapeReportText(venueLabel)}, because the saved history does not yet record where each event was held.`);
           }
         }
+        // Only when the period actually contains a year the group spent
+        // mostly somewhere else. A report about 2026 alone says nothing
+        // about a move that happened before it starts.
+        if (venueLabel) {
+          if (h.scoped) {
+            const moved = venueChangeYears(h.rows, opts.historyAllRows);
+            if (moved.length > 0) {
+              const parts2 = moved.map(m => `${escapeReportText(m.year)} (${m.here} of ${m.clubWide})`);
+              caveats.push(`The group has not always met here. In ${parts2.join(" and ")}, most of its events were held at a different site, so those rows are this venue's own starting point rather than a quiet year.`);
+            }
+          }
+        }
         if (cmp) {
           if (cmp.partial) {
             caveats.push(`${escapeReportText(cmp.latestYear)} is still running, so its row in the table is a part year. The chart and the comparison above use only months that have finished, so the month in progress is not shown.`);
@@ -4572,6 +4642,22 @@
         out.push(
           "<section><h2>Busiest event</h2>",
           `<p class="lede"><b>${escapeReportText(b.name || "Unnamed event")}</b>${when ? ` on ${escapeReportText(when)}` : ""} drew <b>${b.total.toLocaleString()}</b> check-ins.</p>`,
+          "</section>"
+        );
+      }
+    }
+
+    if (has("topEvents")) {
+      const top = topEventsByCheckIns(opts.scopedRaw || [], TOP_EVENTS_COUNT);
+      if (top.length > 0) {
+        const rows = top.map(e => {
+          const when = e.at ? new Date(e.at).toLocaleDateString([], { year: "numeric", month: "short", day: "numeric" }) : "";
+          return `<tr><td>${escapeReportText(e.name)}</td><td class="mute">${escapeReportText(when)}</td><td class="num">${e.total.toLocaleString()}</td></tr>`;
+        }).join("");
+        out.push(
+          "<section><h2>Biggest events</h2>",
+          "<table><thead><tr><th>Event</th><th>Date</th><th class=\"num\">Check-ins</th></tr></thead>",
+          `<tbody>${rows}</tbody></table>`,
           "</section>"
         );
       }
@@ -5007,6 +5093,14 @@
       return yearlyHistory(cachedEvents, centre);
     }, [cachedEvents, scopeKey, activeVenue]);
 
+    // Club-wide yearly counts, used only to decide whether this venue
+    // was the group's main home in each year the report shows. Same
+    // cache, no venue centre.
+    const historyAll = useMemo(() => {
+      if (!cachedEvents) return null;
+      return yearlyHistory(cachedEvents, null);
+    }, [cachedEvents]);
+
     // The same history as calendar months, for the year-against-year
     // chart. Same scope, same source, so the two can never disagree.
     const monthly = useMemo(() => {
@@ -5046,7 +5140,8 @@
         title: activePreset.title,
         subtitle: prefs.subtitle,
         codeMap, prizeMap, tenure,
-        history, monthly,
+          history, monthly,
+        historyAllRows: historyAll ? historyAll.rows : null,
         scopedRaw,
         venueLabel: scopeKey === "__all" ? "" : scopeLabel,
         excludedEvents,
@@ -14475,7 +14570,7 @@
   // Bump this with every release so the live page always shows what's
   // actually deployed — no more guessing whether a paste went through,
   // or which version is live when reporting a field issue.
-  const APP_VERSION = "v2.39.0";
+  const APP_VERSION = "v2.40.0";
 
   function VersionFooter() {
     return (

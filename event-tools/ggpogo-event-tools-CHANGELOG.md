@@ -750,3 +750,24 @@ It never could. Event summaries did not carry coordinates, so there was nothing 
 That closes a real gap: until now the two screens could show different totals for the same dates and both be correct, because one was park-only and the other was club-wide. There is now a test that asserts directly that both select exactly the same events for the same selection, going through each screen's own filtering path rather than a shared one.
 
 **No Firebase rules change and no new paths.**
+
+### v2.40.0 — Biggest events, and a venue note that knows when to stay quiet
+Two report changes, both aimed at what a sponsor or a parks officer actually reads.
+
+#### Biggest events
+
+The five best-attended events in the period, with dates and check-in counts, replacing the single "Busiest event" in the community preset. One big day invites the question of whether it was a fluke. The next four rows answer it: for Garden Grove Park over twelve months that is both GO Fest days, a Community Day, a Max Battle Day and a Community Day Classic, which reads as a programme rather than a lucky weekend.
+
+"Busiest event" stays registered and available for anyone who wants just the one.
+
+#### The venue note, and why it is conditional
+
+Eric moved the community to Garden Grove Park in 2025, from a smaller site about three kilometres away, because of construction and ahead of his Ambassadorship. The cache shows it plainly: 127 of 2024's events at the old site and 35 at the park, then 190 at the park in 2025 and essentially nothing anywhere else since.
+
+That matters for a report covering 2024, where 35 events at this venue is the park's starting point and not a quiet year. A reader who works that out unaided discounts everything else on the page.
+
+But it is noise in a report that does not cover 2024. So the note is computed from the years actually in the report rather than hardcoded: for each year shown, if fewer than half the club's events that year were at this venue, say so and give both counts. A report covering only 2026, or a year to date, says nothing about a move that happened before its period begins. That behaviour is asserted four ways, including the year-to-date case and the all-locations case.
+
+Neither section names a person. The privacy brute force now runs over 4,095 combinations.
+
+**No Firebase rules change and no new paths.**

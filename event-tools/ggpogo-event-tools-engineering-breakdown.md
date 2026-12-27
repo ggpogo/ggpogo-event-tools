@@ -1064,3 +1064,30 @@ And hiding too much. The first attempt wrapped the whole period Paper in an embe
 - `event-tools/ggpogo-event-tools-CHANGELOG.md`, `...-engineering-breakdown.md` — this release.
 
 **Verification.** Transform, `node --check`, scope check, 57 date assertions including both DST transitions, 20 on the bridge between the two screens' filtering paths including a direct assertion that they select identical events, every older suite re-run, and a Playwright harness driving the shell through all five period kinds, the quarter picker, custom dates and a tab swap.
+
+---
+
+## Session: biggest events, and a note that knows when to stay quiet (v2.40.0)
+
+**The finding came from checking something that looked wrong and wasn't.** The new venue selector listed a 127-event cluster labelled "Garden Grove, CA" beside the 401-event park, which looked like the park splitting across two clusters and undercounting itself. It wasn't: that cluster sits 3.2km away on S Euclid St. Clustering was fine.
+
+The year breakdown was the actual discovery. 2024 was 127 events at Euclid St and 35 at the park; 2025 was 190 at the park and none at Euclid. The group did not gradually consolidate, it moved. Eric confirmed the reason: construction at the smaller site, and the pending Ambassadorship.
+
+Worth noting as a pattern: the useful information came from investigating a suspected bug that turned out not to be one. Writing it off once the clustering checked out would have missed it.
+
+**The design question Eric settled was the valuable part.** The obvious move is to explain the 2024 row, since 35 events there reads as a slump when it is really a starting point. But he asked for it only when it applies, calling out a 2026 year-to-date report specifically. That turns a sentence into a predicate: for each year shown, was this venue the group's main home that year? Under half of the club's events means no, and the note appears; otherwise it does not exist.
+
+Hardcoding "mention the 2024 move" would have been one line and wrong by February, when a year-to-date report would carry a paragraph about something that happened before its period starts. The conditional version is asserted four ways, including the year-to-date case.
+
+**The vacuous-harness trap, for the fourth time.** `report-sim`'s shared `build()` did not pass `scopedRaw`, so the new section rendered nothing, its assertions passed, and the 4,095-combination privacy sweep covered it without touching it. Same shape as the three before: the component extractor missing `async function`, the privacy brute force without a `history` object, the section suite without `monthly`.
+
+It is now four occurrences of one failure mode, so it is a property of how these suites are built rather than bad luck. The fixture is a shared object literal, a section gains a new input, and nothing connects the two. A comment at the fixture now says so. The real fix is for a section to fail loudly when an input it needs is absent, rather than rendering nothing, and that is worth doing the next time one of these sections is touched.
+
+Two further assertions failed legitimately on the busiest-to-topEvents swap and were rewritten to assert the new arrangement, including that "busiest" still renders when selected explicitly rather than just deleting the coverage.
+
+**Files touched**
+
+- `event-tools/event-tools.html` — v2.39.0 → v2.40.0. New `TOP_EVENTS_COUNT`, `topEventsByCheckIns`, `VENUE_MAJORITY`, `venueChangeYears`, the `topEvents` report section and the conditional venue note. `RegularsApp` derives a club-wide yearly history purely to answer the "was this venue home that year" question.
+- `event-tools/ggpogo-event-tools-CHANGELOG.md`, `...-engineering-breakdown.md` — this release.
+
+**Verification.** Transform, `node --check`, scope check, 23 new assertions, every older suite re-run, 4,095 privacy combinations with the new section genuinely rendering in all of them, and the report rendered and read at print width.
