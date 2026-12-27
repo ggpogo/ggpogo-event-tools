@@ -723,3 +723,30 @@ Series colours were checked rather than assumed. The pair separates at ΔE 21 un
 New `axisCeil`, finer-grained than `niceCeil`, so a peak of 5,221 tops its axis at 6,000 instead of 10,000 with half the chart empty. It is a separate function on purpose: `niceCeil` carries the per-event and distribution charts and three assertions pin its values.
 
 **No Firebase rules change and no new paths.**
+
+### v2.39.0 — One Stats screen, one period control
+Eric sent a screenshot of the admin grid: seven tiles and growing, two of them with the identical bar-chart icon. Two tiles wearing the same icon is about as clear a signal as interface design gives you that they are one thing.
+
+Behind them, the two screens had opposite halves of the same feature. Trainer stats had preset windows and no custom dates. Meetup Stats had custom dates and no presets. Neither had what the other had, and the two could not be made to answer for the same period at all.
+
+#### The period control
+
+One control, shared: 30 / 60 / 90 / 180 / 365 days, month to date, year to date, any calendar quarter back to the club's first event, and a custom pair of dates. The selection is remembered between visits.
+
+Every boundary is Pacific, including across both daylight-saving changes. This is not fussiness: a quarter that begins an hour late because somebody reached for UTC puts an evening meetup in the wrong quarter, and nobody finds out until two reports disagree and neither can be shown to be wrong. The implementation solves for local midnight by correction rather than by an offset table, so the 23-hour day in March and the 25-hour day in November both land correctly. Both are asserted.
+
+Custom ranges treat the end date as the person picking it means it. An end of 31 March runs to the instant 1 April begins, so an event at 11:50 PM on the 31st is inside. Reading the end literally as midnight would silently drop the last day of every range anyone ever picked.
+
+#### The shell
+
+One Stats tile opens a panel with Meetups and Trainers tabs. The period and the venue sit above the tabs, so both views answer for the same selection. The old `/stats` and `/regulars` routes still resolve on their own, so bookmarks and the cross-links between the screens keep working.
+
+It is a wrapper, not a merge. The two existing components are around five hundred lines each; rewriting both at once is how a working app stops working. They keep their internals and simply accept the period and the venue as props, falling back to their own controls when rendered standalone.
+
+#### Meetup Stats can finally be scoped to a venue
+
+It never could. Event summaries did not carry coordinates, so there was nothing to filter on. They do now, which is additive and affects nothing that reads a summary today.
+
+That closes a real gap: until now the two screens could show different totals for the same dates and both be correct, because one was park-only and the other was club-wide. There is now a test that asserts directly that both select exactly the same events for the same selection, going through each screen's own filtering path rather than a shared one.
+
+**No Firebase rules change and no new paths.**

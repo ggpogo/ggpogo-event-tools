@@ -1029,3 +1029,38 @@ Three further assertions then failed legitimately because the semantics changed 
 - `event-tools/ggpogo-event-tools-CHANGELOG.md`, `...-engineering-breakdown.md` — this release.
 
 **Verification.** Transform, `node --check`, scope check, 27 assertions on `monthlyByYear`, 35 on the partial-year paths including the February and January scenarios, 83 in the section suite, 2,047 privacy combinations, every older suite re-run, and the report rendered and read at print width with every label's bounding box measured against its SVG.
+
+---
+
+## Session: one Stats screen (v2.39.0)
+
+Eric had raised merging the two stats screens three times. I argued against it twice. He was right and I was answering the wrong question.
+
+**What I kept missing.** My objection was that the two screens have different refresh models and that one surface with two freshness rules trades one confusion for another. That is true and still true. But it was an argument about the *screens*, and his point was about *clutter* and about *one report*. Then he sent a screenshot of the admin grid: seven tiles, two of them carrying the identical bar-chart emoji. Two tiles with the same icon is not a matter of taste.
+
+The lesson worth keeping: when someone returns to the same request a third time, the thing they are pointing at is real even when the fix they propose is not the one you would choose. The useful move is to find what is actually bothering them, which here was two separate problems (a growing tile grid, and a report that could not see both halves) that both happened to sound like "merge the stats screens".
+
+**What made it tractable was discovering each screen had half of it already.** Trainer stats had preset windows, venue scoping, and no custom dates. Meetup Stats had custom dates, a filter everything downstream derives from, a top-ten by check-ins, and no venue scope at all. Mirror images. The work was mostly giving each one what the other had already proved, not building from nothing. Reading both before designing anything saved most of a day.
+
+**The date layer got written and tested before any UI existed.** Fifty-seven assertions, of which the ones that mattered were the daylight-saving days: in Pacific time 8 March 2026 is 23 hours long and 1 November is 25. `pacificStartOfDay` solves for local midnight by guessing and correcting against the zone rather than carrying an offset table, which converges in two passes on both. An offset table is the version that looks right and is wrong twice a year.
+
+The other one worth naming is the inclusive end date. A person picking 1 to 31 March means the whole of the 31st. Taken literally, the range ends at midnight and silently loses the last day of every range anyone ever selects. The interval is half-open internally and converted back to inclusive dates at the boundary, and there is a test that round-trips a custom range to the exact strings the user typed.
+
+**The shell is a wrapper on purpose.** Two five-hundred-line components rewritten simultaneously, in a single-file app with no build step and a sanitiser that corrupts certain characters, is how a working app stops working. They keep their internals and take the period and venue as props, falling back to their own controls when standalone. The old routes still resolve.
+
+**Three failures the gauntlet caught, in order.**
+
+An anchor that appeared ten times. `<BackButton c={c} onClick={() => setView("home")} />` is on every screen in the app, so a naive replace matched everything. The script asserted uniqueness and refused, which meant nothing was written rather than nine screens being damaged. Edits moved to line ranges bounded by the component.
+
+A name collision the transform caught instantly: the new `scopeLabel` prop shadowed a `const scopeLabel` that already existed inside `RegularsApp`. Renamed on the prop, with the internal one deferring to the shell's when embedded so both tabs name the venue identically.
+
+And hiding too much. The first attempt wrapped the whole period Paper in an embedded check, which also hid the pull button and the error display, leaving the embedded screen with no way to fetch anything. Caught by grepping for the button afterwards, not by any assertion. Re-scoped to just the pills.
+
+**Known gap, stated plainly.** The shell itself is verified against a stub harness: every period type drives the child props correctly, the wide-window warning fires, custom dates apply, the tab swap preserves the selection, and the venue list populates. The two *real* components in embedded mode have only been verified at the pure-function level, because Firebase is unreachable from this container and both screens are host-gated. The first run against live data should be deliberate.
+
+**Files touched**
+
+- `event-tools/event-tools.html` — v2.38.0 → v2.39.0. New `pacificParts`, `pacificStartOfDay`, `pacificToday`, `statsQuarterOptions`, `resolveStatsRange`, `parseIsoDateParts`, `eventInRange`, `pacificDateStr`, `rangeToDateStrings`, `eventsAtVenue`, `statsRangeSentence`, `loadStatsRange`, `saveStatsRange`, `StatsRangePicker`, `StatsShell`. `summarizeEvent` carries coordinates. Both stats components accept the shared period and venue. One Stats tile replaces two; `RegularsQuickTile` removed.
+- `event-tools/ggpogo-event-tools-CHANGELOG.md`, `...-engineering-breakdown.md` — this release.
+
+**Verification.** Transform, `node --check`, scope check, 57 date assertions including both DST transitions, 20 on the bridge between the two screens' filtering paths including a direct assertion that they select identical events, every older suite re-run, and a Playwright harness driving the shell through all five period kinds, the quarter picker, custom dates and a tab swap.

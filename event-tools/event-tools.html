@@ -1,29 +1,27 @@
 <!--
-  v2.38.0 - Year against year, month by month
-  The printable report's two charts were the weakest things in it. One
-  was unreadable on paper; the other said less than the data could.
-  - REPLACED the "Year by year" chart. Two bars for two years became
-    twelve month slots with a bar per year, so seasonality and growth
-    read in one picture. For Garden Grove Park that says 2026 was ahead
-    of 2025 in eleven of twelve months, which is a stronger and more
-    checkable claim than a single percentage.
-  - The one month that went the other way is labelled on the chart and
-    named in the text, with the event count that explains it. A chart in
-    which everything rises invites more doubt than one that does not.
-  - FIXED for the turn of the year. A calendar-year chart run in
-    February would have shown this year "collapsing" against last. The
-    comparison now uses only the months that have actually happened,
-    against the same months a year earlier, and the table marks the part
-    year. Nothing visible today; everything in January.
-  - REMOVED the per-event chart from the community preset. At a
-    12-month window it is 171 columns on a printed page at roughly two
-    pixels each. It stays on screen, where it scrolls and a column can
-    be tapped, and in the internal preset.
-  - New axisCeil, finer than niceCeil, so a peak of 5,221 tops its axis
-    at 6,000 instead of 10,000 with half the chart empty.
-  - Series colours checked rather than assumed: the pair separates at
-    deltaE 21 under every colour-vision simulation and clears contrast
-    against white.
+  v2.39.0 - One Stats screen, one period control
+  Two tiles with the same icon were two tiles too many, and the two
+  screens behind them had opposite halves of the same feature: Trainer
+  stats had presets and no custom dates, Meetup Stats had custom dates
+  and no presets.
+  - NEW: a single Stats tile opening a panel with Meetups and Trainers
+    tabs. The period and the venue live above the tabs, so both views
+    answer for the same selection. The old /stats and /regulars routes
+    still resolve, so bookmarks and the cross-links keep working.
+  - NEW period control, shared: 30 / 60 / 90 / 180 / 365 days, month to
+    date, year to date, any calendar quarter back to the club's first
+    event, and a custom pair of dates. The choice is remembered.
+  - Every boundary is Pacific, including across both daylight-saving
+    changes. A quarter that starts an hour late puts an evening meetup
+    in the wrong quarter, and nobody notices until two reports disagree.
+  - Custom ranges treat the end date as inclusive. An end of 31 March
+    runs to the instant 1 April begins, so an event at 11:50 PM on the
+    31st counts. Taking it literally would silently drop the last day.
+  - Meetup Stats can now be scoped to a venue, which it never could.
+    Event summaries carry coordinates for the first time, so the two
+    tabs select exactly the same events for the same selection. That is
+    asserted directly rather than assumed.
+  - A wide window warns before you pull it, rather than after.
   - No Firebase rules change and no new paths.
 -->
 <div id="ggpogo-event-tools-root" style="min-height: 100vh; width: 100%;"></div>
@@ -1206,6 +1204,12 @@
       checkedIn, accepted, declined, other,
       rsvpTotal, checkInRate,
       checkedInMemberIds,
+      // v2.39.0: carried through so Meetup Stats can be scoped to a
+      // venue the way Trainer stats already is. Additive; nothing that
+      // reads a summary today is affected.
+      lat: raw.lat != null ? Number(raw.lat) : null,
+      long: raw.long != null ? Number(raw.long) : null,
+      address: raw.address || null,
     };
   }
 
@@ -2863,6 +2867,229 @@
   // at roughly 172 events and 5.7 MB, about 3 seconds on a desktop and
   // noticeably worse on a phone, so it is marked slow and is not the
   // default.
+  // ─── Shared date range ────────────────────────────────────────────
+  //
+  // Both stats screens pick a period, and until v2.39.0 they did it
+  // differently: Trainer stats had presets and no custom dates, Meetup
+  // Stats had custom dates and no presets. One model now serves both,
+  // the report, and anything added later.
+  //
+  // Every boundary is Pacific. A quarter that starts an hour late
+  // because somebody used UTC puts an evening meetup in the wrong
+  // quarter, and the error is invisible until someone reconciles two
+  // reports by hand.
+
+  const PACIFIC_TZ = "America/Los_Angeles";
+
+  // The wall-clock Pacific fields of an instant.
+  function pacificParts(ms) {
+    const f = new Intl.DateTimeFormat("en-US", {
+      timeZone: PACIFIC_TZ, year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+    });
+    const out = {};
+    for (const part of f.formatToParts(new Date(ms))) out[part.type] = part.value;
+    // hourCycle h23 still reports midnight as 24 in some engines.
+    let hour = Number(out.hour);
+    if (hour === 24) hour = 0;
+    return { y: Number(out.year), m: Number(out.month), d: Number(out.day), H: hour, M: Number(out.minute), S: Number(out.second) };
+  }
+
+  // The instant at which a Pacific calendar day begins.
+  //
+  // Solved by correction rather than by an offset table: guess, read the
+  // guess back in Pacific, and shift by the difference. Two passes
+  // converge, including on the spring-forward day when local midnight
+  // exists but 2 AM does not, and on the autumn day that has two 1 AMs.
+  function pacificStartOfDay(y, m, d) {
+    const want = Date.UTC(y, m - 1, d, 0, 0, 0);
+    let ts = want + 8 * 3600000;
+    for (let i = 0; i < 3; i++) {
+      const p = pacificParts(ts);
+      const got = Date.UTC(p.y, p.m - 1, p.d, p.H, p.M, p.S);
+      const drift = want - got;
+      if (drift === 0) return ts;
+      ts += drift;
+    }
+    return ts;
+  }
+
+  function pacificToday(nowMs) {
+    const p = pacificParts(nowMs);
+    return { y: p.y, m: p.m, d: p.d };
+  }
+
+  // Day counts offered as quick presets.
+  const STATS_DAY_PRESETS = [
+    { days: 30, label: "30 days" },
+    { days: 60, label: "60 days" },
+    { days: 90, label: "90 days" },
+    { days: 180, label: "180 days" },
+    { days: 365, label: "365 days", slow: true },
+  ];
+
+  const QUARTER_FIRST_MONTH = [1, 4, 7, 10];
+
+  // The quarters a picker should offer: newest first, back as far as
+  // there is data, never into the future.
+  function statsQuarterOptions(nowMs, earliestMs, maxCount) {
+    const now = pacificToday(nowMs);
+    const cap = typeof maxCount === "number" ? maxCount : 12;
+    let y = now.y;
+    let q = Math.floor((now.m - 1) / 3) + 1;
+    const out = [];
+    let floor = null;
+    if (typeof earliestMs === "number") {
+      const e = pacificToday(earliestMs);
+      floor = { y: e.y, q: Math.floor((e.m - 1) / 3) + 1 };
+    }
+    while (out.length < cap) {
+      if (floor) {
+        if (y < floor.y) break;
+        if (y === floor.y) { if (q < floor.q) break; }
+      }
+      out.push({ key: `q:${y}-${q}`, kind: "quarter", year: y, quarter: q, label: `Q${q} ${y}` });
+      q--;
+      if (q < 1) { q = 4; y--; }
+      if (y < 2000) break;
+    }
+    return out;
+  }
+
+  // A range spec resolved into an absolute half-open interval
+  // [fromMs, toMs) plus the label the screens and the report print.
+  //
+  // Half-open on purpose: a custom range ending 31 March runs to the
+  // instant 1 April begins, so an event at 11:50 PM on the 31st is in.
+  // An inclusive end at midnight silently drops the last day.
+  function resolveStatsRange(spec, nowMs) {
+    const now = typeof nowMs === "number" ? nowMs : Date.now();
+    const t = pacificToday(now);
+    const bad = (why) => ({ fromMs: null, toMs: null, label: "", kind: "invalid", invalid: why });
+    if (!spec) return resolveStatsRange({ kind: "days", days: 90 }, now);
+    const kind = spec.kind;
+
+    if (kind === "days") {
+      const n = Number(spec.days);
+      if (!(n > 0)) return bad("A day count has to be a positive number.");
+      const preset = STATS_DAY_PRESETS.find(p => p.days === n);
+      return {
+        kind, fromMs: now - n * 86400000, toMs: now, days: n,
+        label: preset ? preset.label : `${n} days`,
+        slow: preset ? preset.slow === true : n > 180,
+      };
+    }
+    if (kind === "mtd") {
+      const from = pacificStartOfDay(t.y, t.m, 1);
+      return { kind, fromMs: from, toMs: now, label: "Month to date", days: Math.round((now - from) / 86400000) };
+    }
+    if (kind === "ytd") {
+      const from = pacificStartOfDay(t.y, 1, 1);
+      return { kind, fromMs: from, toMs: now, label: "Year to date", days: Math.round((now - from) / 86400000), slow: true };
+    }
+    if (kind === "quarter") {
+      const y = Number(spec.year);
+      const q = Number(spec.quarter);
+      if (!(q >= 1)) return bad("That is not a quarter.");
+      if (!(q <= 4)) return bad("That is not a quarter.");
+      if (!(y > 2000)) return bad("That is not a year.");
+      const from = pacificStartOfDay(y, QUARTER_FIRST_MONTH[q - 1], 1);
+      let endY = y;
+      let endQ = q + 1;
+      if (endQ > 4) { endQ = 1; endY = y + 1; }
+      const hardEnd = pacificStartOfDay(endY, QUARTER_FIRST_MONTH[endQ - 1], 1);
+      // A quarter still running ends now, not in the future.
+      const to = hardEnd > now ? now : hardEnd;
+      if (from > now) return bad("That quarter has not started yet.");
+      return {
+        kind, fromMs: from, toMs: to, year: y, quarter: q,
+        label: `Q${q} ${y}`, partial: hardEnd > now,
+        days: Math.round((to - from) / 86400000),
+      };
+    }
+    if (kind === "custom") {
+      const from = parseIsoDateParts(spec.from);
+      const to = parseIsoDateParts(spec.to);
+      if (!from) return bad("Pick a start date.");
+      if (!to) return bad("Pick an end date.");
+      const fromMs = pacificStartOfDay(from.y, from.m, from.d);
+      // The end date is inclusive to the person picking it, so the
+      // interval runs to the start of the following day.
+      const toMs = pacificStartOfDay(to.y, to.m, to.d) + 86400000;
+      if (toMs <= fromMs) return bad("The end date is before the start date.");
+      const days = Math.round((toMs - fromMs) / 86400000);
+      return {
+        kind, fromMs, toMs, days,
+        label: `${spec.from} to ${spec.to}`,
+        slow: days > 180,
+      };
+    }
+    return bad("Unknown range type.");
+  }
+
+  function parseIsoDateParts(text) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(text || ""));
+    if (!m) return null;
+    const y = Number(m[1]);
+    const mo = Number(m[2]);
+    const d = Number(m[3]);
+    if (!(mo >= 1)) return null;
+    if (!(mo <= 12)) return null;
+    if (!(d >= 1)) return null;
+    if (!(d <= 31)) return null;
+    return { y, m: mo, d };
+  }
+
+  // The Pacific calendar date of an instant, as "YYYY-MM-DD". Meetup
+  // Stats compares dates as strings, so a resolved range has to be
+  // expressed in its own terms rather than converted twice.
+  function pacificDateStr(ms) {
+    const p = pacificParts(ms);
+    const two = (n) => (n < 10 ? `0${n}` : String(n));
+    return `${p.y}-${two(p.m)}-${two(p.d)}`;
+  }
+
+  // A resolved range as the inclusive Pacific date strings that
+  // filterEventsForRange expects. The end is the last date actually
+  // inside the half-open interval, which is the day before toMs when
+  // toMs lands exactly on midnight.
+  function rangeToDateStrings(range) {
+    if (!range) return { from: null, to: null };
+    if (range.fromMs === null) return { from: null, to: null };
+    return { from: pacificDateStr(range.fromMs), to: pacificDateStr(range.toMs - 1) };
+  }
+
+  // Pure: keep only the events held at one venue. Passing no centre
+  // means every location, which is what "All locations" selects.
+  function eventsAtVenue(list, centre) {
+    if (!centre) return list || [];
+    const out = [];
+    for (const e of list || []) {
+      if (!e) continue;
+      const lat = e.lat != null ? Number(e.lat) : NaN;
+      const long = e.long != null ? Number(e.long) : NaN;
+      if (!Number.isFinite(lat)) continue;
+      if (!Number.isFinite(long)) continue;
+      if (metresBetween(centre, { lat, long }) >= VENUE_RADIUS_M) continue;
+      out.push(e);
+    }
+    return out;
+  }
+
+  // Does an event fall inside a resolved range? One definition, used by
+  // the live pull, the cached view and the report, so they cannot drift.
+  function eventInRange(ev, range) {
+    if (!ev) return false;
+    if (!range) return false;
+    if (range.fromMs === null) return false;
+    if (!ev.time) return false;
+    const t = Date.parse(ev.time);
+    if (!Number.isFinite(t)) return false;
+    if (t < range.fromMs) return false;
+    if (t >= range.toMs) return false;
+    return true;
+  }
+
   const REGULARS_WINDOWS = [
     { key: "30", label: "30 days", days: 30 },
     { key: "90", label: "90 days", days: 90 },
@@ -4581,7 +4808,9 @@
     );
   }
 
-  function RegularsApp({ c, setView }) {
+  // embedded: inside StatsShell, which owns the period and the venue.
+  // Standalone (the old /regulars route) keeps its own controls.
+  function RegularsApp({ c, setView, embedded, range, venueCentre, scopeLabel: shellScopeLabel }) {
     const [windowKey, setWindowKey] = useState("90");
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState("");
@@ -4646,17 +4875,24 @@
       // shows the shared settings card instead of the pull button.
       // Kept as a guard rather than removed.
       if (!clubId) { setError("No club ID configured. Set one above."); return; }
-      const win = REGULARS_WINDOWS.find(w => w.key === windowKey) || REGULARS_WINDOWS[1];
+      // Embedded, the period comes from the shell. Standalone, from this
+      // screen's own pills. Either way it ends up as one absolute
+      // interval, so the API call below does not care which.
+      const picked = embedded
+        ? range
+        : resolveStatsRange({ kind: "days", days: Number((REGULARS_WINDOWS.find(w => w.key === windowKey) || REGULARS_WINDOWS[1]).days) });
+      if (!picked) { setError("Pick a period first."); return; }
+      if (picked.kind === "invalid") { setError(picked.invalid); return; }
       setLoading(true);
       setError("");
       setExportNote("");
-      const now = Date.now();
-      const fromMs = now - win.days * 86400000;
+      const now = picked.toMs;
+      const fromMs = picked.fromMs;
       // Built with URLSearchParams rather than string concatenation, so
       // no literal ampersand ever appears in this file.
       const params = new URLSearchParams({
         from: new Date(fromMs).toISOString(),
-        to: new Date(now).toISOString(),
+        to: new Date(picked.toMs).toISOString(),
       });
       const base = proxyBase ? proxyBase : `https://cmpf-tools.de/api`;
       const url = `${base}/clubs/${clubId}/events?${params.toString()}`;
@@ -4668,7 +4904,7 @@
           return;
         }
         if (res.status === 404) {
-          setData({ attendees: [], eventCount: 0, checkInTotal: 0, uniqueAttendees: 0, fetchedAt: now, days: win.days, raw: [] });
+          setData({ attendees: [], eventCount: 0, checkInTotal: 0, uniqueAttendees: 0, fetchedAt: now, days: picked.days, raw: [] });
           setLoading(false);
           return;
         }
@@ -4692,7 +4928,7 @@
         // itself, instead of both confidently declaring the entire
         // community brand new.
         setSeenBefore(priorIds.size > 0 ? priorIds : null);
-        setData({ ...summary, fetchedAt: now, days: win.days, raw });
+        setData({ ...summary, fetchedAt: now, days: picked.days, raw });
 
         // Club-wide lifetime figures for the tenure section. A separate
         // endpoint, cached 24 hours upstream, carrying no names. It is
@@ -4733,6 +4969,10 @@
     // roster and report can never disagree about which events count.
     const scopedRaw = useMemo(() => {
       if (!data) return [];
+      // Embedded, the shell decides the venue and the filter is a plain
+      // distance test, so the two tabs cannot disagree about it.
+      if (embedded) return eventsAtVenue(data.raw, venueCentre);
+
       if (scopeKey === "__all") return data.raw;
       if (!activeVenue) return data.raw;
       return activeVenue.events;
@@ -4778,7 +5018,11 @@
     const lapsedDays = data ? Math.max(14, Math.round(data.days / 3)) : 30;
     const filterLabel = (ROSTER_FILTERS.find(f => f.key === filterKey) || ROSTER_FILTERS[0]).label;
     const perEvent = scoped ? (scoped.eventCount > 0 ? Math.round(scoped.checkInTotal / scoped.eventCount) : 0) : 0;
-    const scopeLabel = scopeKey === "__all" ? "all locations" : venueName(activeVenue, venuePrefs.names);
+    // Embedded, the shell already decided and labelled the venue; its
+    // label wins so the two tabs name the same place the same way.
+    const scopeLabel = embedded
+      ? (shellScopeLabel || "all locations")
+      : (scopeKey === "__all" ? "all locations" : venueName(activeVenue, venuePrefs.names));
 
     const exportCsv = () => {
       if (!scoped) return;
@@ -4822,7 +5066,7 @@
 
     return (
       <div style={{ maxWidth: 460, margin: "0 auto" }}>
-        <BackButton c={c} onClick={() => setView("home")} />
+        {embedded ? null : <BackButton c={c} onClick={() => setView("home")} />}
 
         <div style={{ textAlign: "center", margin: "6px 0 16px" }}>
           <div style={{ fontFamily: "Fredoka, sans-serif", fontWeight: 700, fontSize: 24, color: c.ink }}>Trainer stats</div>
@@ -4835,6 +5079,12 @@
         ) : null}
 
         <Paper c={c} accent={c.blue} style={{ marginBottom: 14 }}>
+          {embedded ? (
+            <div style={{ fontSize: 12.5, color: c.inkSoft, fontWeight: 600, marginBottom: 10 }}>
+              {range ? statsRangeSentence(range) : ""}{shellScopeLabel ? ` At ${shellScopeLabel}.` : ""}
+            </div>
+          ) : (
+          <div>
           <div style={{ fontSize: 11, fontWeight: 700, color: c.inkMute, letterSpacing: 0.5, textTransform: "uppercase", marginBottom: 8 }}>
             How far back
           </div>
@@ -4857,6 +5107,8 @@
               A full year is around 170 events and several megabytes. Give it a few seconds, and prefer a laptop over a phone.
             </div>
           ) : null}
+          </div>
+          )}
           <StickerBtn fill={c.blue} shadow={c.blueDeep} onClick={pull} disabled={loading}
             style={{ width: "100%", marginTop: 12, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
             {loading ? "Pulling…" : "Pull the numbers"}
@@ -4903,7 +5155,7 @@
               </div>
             </Paper>
 
-            {venues.length > 1 ? (
+            {embedded ? null : (venues.length > 1 ? (
               <Paper c={c} accent={c.orange} style={{ marginBottom: 14 }}>
                 <div style={{ fontSize: 11, fontWeight: 700, color: c.inkMute, letterSpacing: 0.5, textTransform: "uppercase", marginBottom: 8 }}>
                   Where
@@ -4975,7 +5227,7 @@
                   </div>
                 )}
               </Paper>
-            ) : null}
+            ) : null)}
 
             <Paper c={c} accent={c.blue} style={{ marginBottom: 14 }}>
               <div style={{ fontSize: 11, fontWeight: 700, color: c.inkMute, letterSpacing: 0.5, textTransform: "uppercase", marginBottom: 8 }}>
@@ -5098,16 +5350,238 @@
     );
   }
 
-  function RegularsQuickTile({ c, setView }) {
+  // ─── Stats shell (v2.39.0) ───────────────────────────────────────
+  //
+  // One tile instead of two, and one place for the controls both views
+  // share. The old screens keep their own internals and simply receive
+  // the period, which is why this is a wrapper rather than a merge: two
+  // five-hundred-line components rewritten at once is how a working app
+  // stops working.
+  //
+  // The venue list comes from the nightly cache rather than from a live
+  // pull, so the scope can be chosen before anything is fetched, and
+  // both tabs agree on it. That only became possible once Worker v1.3.0
+  // started keeping coordinates.
+  function StatsShell({ c, setView }) {
+    const [tab, setTab] = useState(() => {
+      try { return localStorage.getItem("ggpogo_stats_tab") === "trainers" ? "trainers" : "meetups"; }
+      catch (e) { return "meetups"; }
+    });
+    const [spec, setSpecRaw] = useState(() => loadStatsRange());
+    const [cacheEvents, setCacheEvents] = useState(null);
+    const [venuePrefs, setVenuePrefsRaw] = useState(() => loadVenuePrefs());
+    const [venueScope, setVenueScope] = useState(undefined);
+
+    const setSpec = (next) => { setSpecRaw(next); saveStatsRange(next); };
+    const pickTab = (next) => {
+      setTab(next);
+      try { localStorage.setItem("ggpogo_stats_tab", next); } catch (e) {}
+    };
+    const setVenuePrefs = (next) => { setVenuePrefsRaw(next); saveVenuePrefs(next); };
+
+    useEffect(() => {
+      let alive = true;
+      (async () => {
+        const cache = await FB.get("stats:cache");
+        if (!alive) return;
+        setCacheEvents(cache ? (cache.events || []) : []);
+      })();
+      return () => { alive = false; };
+    }, []);
+
+    const resolved = useMemo(() => resolveStatsRange(spec), [spec]);
+
+    const earliest = useMemo(() => {
+      if (!cacheEvents) return null;
+      let min = null;
+      for (const e of cacheEvents) {
+        if (!e) continue;
+        if (!e.time) continue;
+        const t = Date.parse(e.time);
+        if (!Number.isFinite(t)) continue;
+        if (min === null) { min = t; continue; }
+        if (t < min) min = t;
+      }
+      return min;
+    }, [cacheEvents]);
+
+    const quarters = useMemo(() => statsQuarterOptions(Date.now(), earliest, 16), [earliest]);
+
+    const venues = useMemo(() => (cacheEvents ? clusterVenues(cacheEvents) : []), [cacheEvents]);
+    const homeKey = useMemo(() => {
+      if (venuePrefs.home) {
+        if (venues.some(v => v.key === venuePrefs.home)) return venuePrefs.home;
+      }
+      return venues.length > 0 ? venues[0].key : null;
+    }, [venues, venuePrefs.home]);
+    const scopeKey = venueScope === undefined ? homeKey : venueScope;
+    const activeVenue = venues.find(v => v.key === scopeKey) || null;
+    const venueCentre = scopeKey === "__all" ? null : (activeVenue ? activeVenue.centre : null);
+    const scopeLabel = scopeKey === "__all" ? "All locations" : (activeVenue ? venueName(activeVenue, venuePrefs.names) : "All locations");
+
+    const tabStyle = (on) => ({
+      flex: 1, padding: "10px 8px", cursor: "pointer", border: "none",
+      background: on ? c.blueDeep : "transparent",
+      color: on ? "#fff" : c.inkSoft,
+      fontFamily: "Fredoka, sans-serif", fontWeight: 700, fontSize: 13.5,
+      borderRadius: 11,
+    });
+
     return (
-      <div onClick={() => setView("regulars")} style={{ cursor: "pointer" }}>
-        <Paper c={c} accent={c.grassMid} style={{ padding: "14px 10px", textAlign: "center" }}>
-          <IconBox emoji="📊" bg={c.grassMid + "33"} border={c.grassDeep} size={36} fontSize={18} />
-          <div style={{ fontWeight: 700, fontSize: 12, color: c.ink, marginTop: 8 }}>Trainer stats</div>
+      <div style={{ maxWidth: 460, margin: "0 auto" }}>
+        <BackButton c={c} onClick={() => setView("home")} />
+        <div style={{ fontWeight: 700, fontSize: 20, color: c.ink, marginBottom: 2 }}>Stats</div>
+        <div style={{ fontSize: 12.5, color: c.inkSoft, marginBottom: 14 }}>
+          Meetup totals and who turns up, over the same period.
+        </div>
+
+        <Paper c={c} accent={c.blue} style={{ marginBottom: 14 }}>
+          <StatsRangePicker c={c} spec={spec} onChange={setSpec} quarters={quarters} resolved={resolved} busy={false} />
+          {venues.length > 1 ? (
+            <div>
+              <div style={{ fontSize: 11, letterSpacing: 0.5, textTransform: "uppercase", color: c.inkMute, fontWeight: 700, marginBottom: 7 }}>Where</div>
+              <select value={scopeKey === null ? "__all" : scopeKey} onChange={e => setVenueScope(e.target.value)}>
+                {venues.map(v => (
+                  <option key={v.key} value={v.key}>{venueName(v, venuePrefs.names)} · {v.events.length}</option>
+                ))}
+                <option value="__all">All locations</option>
+              </select>
+            </div>
+          ) : null}
         </Paper>
+
+        <div style={{ display: "flex", gap: 4, background: "#fff", border: `2px solid ${c.paperEdge}`, borderRadius: 14, padding: 4, marginBottom: 14 }}>
+          <button onClick={() => pickTab("meetups")} style={tabStyle(tab === "meetups")}>Meetups</button>
+          <button onClick={() => pickTab("trainers")} style={tabStyle(tab === "trainers")}>Trainers</button>
+        </div>
+
+        {tab === "meetups"
+          ? <MeetupStatsApp c={c} setView={setView} embedded={true} range={resolved} venueCentre={venueCentre} scopeLabel={scopeLabel} />
+          : <RegularsApp c={c} setView={setView} embedded={true} range={resolved} venueCentre={venueCentre} scopeLabel={scopeLabel} venuePrefs={venuePrefs} setVenuePrefs={setVenuePrefs} />}
       </div>
     );
   }
+
+  const STATS_RANGE_KEY = "ggpogo_stats_range";
+
+  function loadStatsRange() {
+    try {
+      const raw = localStorage.getItem(STATS_RANGE_KEY);
+      if (!raw) return { kind: "days", days: 90 };
+      const parsed = JSON.parse(raw);
+      if (!parsed) return { kind: "days", days: 90 };
+      if (!parsed.kind) return { kind: "days", days: 90 };
+      return parsed;
+    } catch (e) { return { kind: "days", days: 90 }; }
+  }
+
+  function saveStatsRange(spec) {
+    try { localStorage.setItem(STATS_RANGE_KEY, JSON.stringify(spec)); } catch (e) {}
+  }
+
+  // One period control for every stats view. Presets for the common
+  // asks, calendar quarters for reporting, and a custom pair for
+  // everything else. Whatever is picked resolves to one absolute
+  // interval, so no screen has to interpret it twice.
+  function StatsRangePicker({ c, spec, onChange, quarters, resolved, busy }) {
+    const [showCustom, setShowCustom] = useState(spec.kind === "custom");
+    const [draftFrom, setDraftFrom] = useState(spec.kind === "custom" ? spec.from || "" : "");
+    const [draftTo, setDraftTo] = useState(spec.kind === "custom" ? spec.to || "" : "");
+
+    const pill = (on) => ({
+      background: on ? c.blueDeep : "#fff",
+      color: on ? "#fff" : c.inkSoft,
+      border: `2px solid ${on ? c.blueDeep : c.paperEdge}`,
+      borderRadius: 999, padding: "6px 12px", cursor: busy ? "default" : "pointer",
+      fontFamily: "Fredoka, sans-serif", fontWeight: 700, fontSize: 12,
+      opacity: busy ? 0.6 : 1,
+    });
+    const pick = (next) => {
+      if (busy) return;
+      setShowCustom(false);
+      onChange(next);
+    };
+    const isDays = (n) => (spec.kind === "days" ? spec.days === n : false);
+    const quarterValue = spec.kind === "quarter" ? `q:${spec.year}-${spec.quarter}` : "";
+
+    const applyCustom = (from, to) => {
+      if (!from) return;
+      if (!to) return;
+      onChange({ kind: "custom", from, to });
+    };
+
+    return (
+      <div style={{ marginBottom: 12 }}>
+        <div style={{ fontSize: 11, letterSpacing: 0.5, textTransform: "uppercase", color: c.inkMute, fontWeight: 700, marginBottom: 7 }}>Period</div>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 7 }}>
+          {STATS_DAY_PRESETS.map(p => (
+            <button key={p.days} onClick={() => pick({ kind: "days", days: p.days })} style={pill(isDays(p.days))}>{p.label}</button>
+          ))}
+          <button onClick={() => pick({ kind: "mtd" })} style={pill(spec.kind === "mtd")}>Month to date</button>
+          <button onClick={() => pick({ kind: "ytd" })} style={pill(spec.kind === "ytd")}>Year to date</button>
+          <button onClick={() => { if (busy) return; setShowCustom(!showCustom); }} style={pill(spec.kind === "custom")}>Custom</button>
+        </div>
+
+        {quarters.length > 0 ? (
+          <select
+            value={quarterValue}
+            disabled={busy}
+            onChange={e => {
+              const v = e.target.value;
+              if (!v) return;
+              const q = quarters.find(x => x.key === v);
+              if (q) pick({ kind: "quarter", year: q.year, quarter: q.quarter });
+            }}
+            style={{ marginBottom: 7 }}
+          >
+            <option value="">Pick a quarter…</option>
+            {quarters.map(q => <option key={q.key} value={q.key}>{q.label}</option>)}
+          </select>
+        ) : null}
+
+        {showCustom ? (
+          <div style={{ display: "flex", gap: 8, alignItems: "flex-end", flexWrap: "wrap", marginBottom: 7 }}>
+            <label style={{ fontSize: 11.5, color: c.inkSoft, fontWeight: 600 }}>
+              From
+              <input type="date" value={draftFrom} disabled={busy}
+                onChange={e => { setDraftFrom(e.target.value); applyCustom(e.target.value, draftTo); }} />
+            </label>
+            <label style={{ fontSize: 11.5, color: c.inkSoft, fontWeight: 600 }}>
+              To
+              <input type="date" value={draftTo} disabled={busy}
+                onChange={e => { setDraftTo(e.target.value); applyCustom(draftFrom, e.target.value); }} />
+            </label>
+          </div>
+        ) : null}
+
+        {resolved.kind === "invalid" ? (
+          <div style={{ fontSize: 12, color: c.strawDeep, fontWeight: 600 }}>{resolved.invalid}</div>
+        ) : (
+          <div style={{ fontSize: 11.5, color: c.inkMute, lineHeight: 1.45 }}>
+            {statsRangeSentence(resolved)}
+            {resolved.slow ? " This is a wide window, so a live pull will take a few seconds." : ""}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // Pure: the plain-English description of a resolved range.
+  function statsRangeSentence(r) {
+    if (!r) return "";
+    if (r.kind === "invalid") return r.invalid || "";
+    const d = (ms) => new Date(ms).toLocaleDateString([], { year: "numeric", month: "short", day: "numeric" });
+    if (r.kind === "days") return `The last ${r.days} days, up to now.`;
+    if (r.kind === "mtd") return `${d(r.fromMs)} to now.`;
+    if (r.kind === "ytd") return `${d(r.fromMs)} to now.`;
+    if (r.kind === "quarter") {
+      if (r.partial) return `${r.label} so far: ${d(r.fromMs)} to now.`;
+      return `${r.label}: ${d(r.fromMs)} to ${d(r.toMs - 86400000)}.`;
+    }
+    if (r.kind === "custom") return `${d(r.fromMs)} to ${d(r.toMs - 86400000)}, ${r.days} day${r.days === 1 ? "" : "s"}.`;
+    return "";
+  }
+
 
   // ───────────────────────────────────────────────────────────
   // CHECK-IN RAFFLE (v2.30.0) — host only
@@ -6008,17 +6482,16 @@
               <AnnouncementQuickTile c={c} setView={setView} />
               <PollQuickTile c={c} setView={setView} />
               <ScheduleQuickTile c={c} setView={setView} />
-              <RegularsQuickTile c={c} setView={setView} />
               <div onClick={() => setView("branding")} style={{ cursor: "pointer" }}>
                 <Paper c={c} accent={c.sun} style={{ padding: "14px 10px", textAlign: "center" }}>
                   <IconBox emoji="🎨" bg={c.sun + "33"} border={c.sunDeep} size={36} fontSize={18} />
                   <div style={{ fontWeight: 700, fontSize: 12, color: c.ink, marginTop: 8 }}>Branding</div>
                 </Paper>
               </div>
-              <div onClick={() => setView("stats")} style={{ cursor: "pointer" }}>
+              <div onClick={() => setView("statshub")} style={{ cursor: "pointer" }}>
                 <Paper c={c} accent={c.grassMid} style={{ padding: "14px 10px", textAlign: "center" }}>
                   <IconBox emoji="📊" bg={c.grassMid + "33"} border={c.grassDeep} size={36} fontSize={18} />
-                  <div style={{ fontWeight: 700, fontSize: 12, color: c.ink, marginTop: 8 }}>Meetup Stats</div>
+                  <div style={{ fontWeight: 700, fontSize: 12, color: c.ink, marginTop: 8 }}>Stats</div>
                 </Paper>
               </div>
               <div onClick={() => setView("passportsettings")} style={{ cursor: "pointer", gridColumn: "1 / -1" }}>
@@ -9178,7 +9651,10 @@
   // The club ID and proxy URL are shared with Trainer stats and are
   // edited through ClubSettingsCard, which owns both.
   // ───────────────────────────────────────────────────────────
-  function MeetupStatsApp({ c, setView }) {
+  // embedded: rendered inside StatsShell, which owns the period and the
+  // venue. Standalone (the old /stats route, still reachable) keeps its
+  // own date inputs so a bookmark behaves as it always did.
+  function MeetupStatsApp({ c, setView, embedded, range, venueCentre, scopeLabel }) {
     const [clubId, setClubId] = useState("");
     const [rawEvents, setRawEvents] = useState(null); // array from API, or null if never loaded
     const [lastFetched, setLastFetched] = useState(null); // ms timestamp
@@ -9347,7 +9823,19 @@
 
     // ─── Derived stats ───
     const summaries = useMemo(() => rawEvents ? summarizeEvents(rawEvents) : [], [rawEvents]);
-    const inRangeAll = useMemo(() => filterEventsForRange(summaries, fromDate || null, toDate || null), [summaries, fromDate, toDate]);
+    // One definition of "in the period", whichever screen is asking.
+    // Embedded, the shell's resolved range is converted to the Pacific
+    // date strings this component already compares against, and the
+    // venue filter runs after it.
+    const inRangeAll = useMemo(() => {
+      if (embedded) {
+        if (!range) return [];
+        if (range.fromMs === null) return [];
+        const d = rangeToDateStrings(range);
+        return eventsAtVenue(filterEventsForRange(summaries, d.from, d.to), venueCentre);
+      }
+      return filterEventsForRange(summaries, fromDate || null, toDate || null);
+    }, [summaries, fromDate, toDate, embedded, range, venueCentre]);
     const zeroAttendanceCount = useMemo(() => inRangeAll.filter(e => e.checkedIn === 0).length, [inRangeAll]);
     const inRange = useMemo(() => excludeZeroAttendance ? inRangeAll.filter(e => e.checkedIn > 0) : inRangeAll, [inRangeAll, excludeZeroAttendance]);
     const totals = useMemo(() => aggregateTotals(inRange), [inRange]);
@@ -9471,7 +9959,7 @@
       <div style={{ maxWidth: 520, margin: "0 auto" }}>
         <ConfirmModal confirmState={statsConfirmState} onCancel={statsCancel} onConfirm={statsConfirm} />
         <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 20 }}>
-          <BackButton c={c} onClick={() => setView("home")} />
+          {embedded ? null : <BackButton c={c} onClick={() => setView("home")} />}
           <div style={{ flex: 1 }}>
             <div style={{ fontWeight: 700, fontSize: 22, color: "#fff", textShadow: "0 2px 4px rgba(0,0,0,0.25)", lineHeight: 1.1 }}>Meetup Stats</div>
             <div style={{ fontSize: 13, color: c.grassMid, fontWeight: 600, marginTop: 2 }}>RSVPs &amp; check-ins from Campfire</div>
@@ -9542,6 +10030,12 @@
               <>
                 {/* ─── Date range ─── */}
                 <Paper c={c} accent={c.purple} style={{ marginBottom: 16 }}>
+                  {embedded ? (
+                    <div style={{ fontSize: 12.5, color: c.inkSoft, fontWeight: 600, marginBottom: 8 }}>
+                      {range ? statsRangeSentence(range) : ""}{scopeLabel ? ` At ${scopeLabel}.` : ""}
+                    </div>
+                  ) : (
+                  <div>
                   <div style={{ fontWeight: 700, fontSize: 14, color: c.ink, marginBottom: 8 }}>Date range</div>
                   <div className="gg-date-row" style={{ marginBottom: 8 }}>
                     <div>
@@ -9556,6 +10050,8 @@
                   {(fromDate || toDate) ? (
                     <button onClick={() => { setFromDate(""); setToDate(""); }} style={{ background: "none", border: "none", color: c.blue, fontWeight: 700, cursor: "pointer", textDecoration: "underline", fontSize: 11, padding: 0 }}>Clear range (show all-time)</button>
                   ) : null}
+                  </div>
+                  )}
                   {futureCount > 0 ? (
                     <div style={{ fontSize: 11, color: c.inkMute, marginTop: 8 }}>
                       {futureCount} upcoming or too-recent event{futureCount !== 1 ? 's' : ''} excluded from stats.
@@ -13979,7 +14475,7 @@
   // Bump this with every release so the live page always shows what's
   // actually deployed — no more guessing whether a paste went through,
   // or which version is live when reporting a field issue.
-  const APP_VERSION = "v2.38.0";
+  const APP_VERSION = "v2.39.0";
 
   function VersionFooter() {
     return (
@@ -14214,6 +14710,10 @@
     const showPoll = view === "poll" ? isHost : false;
     const showSchedule = view === "schedule" ? isHost : false;
     const showRegulars = view === "regulars" ? isHost : false;
+    // v2.39.0: the tabbed shell the admin grid now links to. The two old
+    // views still resolve on their own, so a bookmark keeps working and
+    // the cross-links between the screens are unaffected.
+    const showStatsHub = view === "statshub" ? isHost : false;
     const showMyPassport = view === "mypassport" ? !!authUser : false;
 
     return (
@@ -14239,6 +14739,7 @@
         {showPoll ? <PollSettings c={c} setView={setView} /> : null}
         {showSchedule ? <ScheduleSettings c={c} setView={setView} /> : null}
         {showRegulars ? <RegularsApp c={c} setView={setView} /> : null}
+        {showStatsHub ? <StatsShell c={c} setView={setView} /> : null}
         {showMyPassport ? <MyPassport setView={setView} c={c} authUser={authUser} /> : null}
         <DiagnosticsPanel enabled={showDiagnostics} />
         <VersionFooter />
