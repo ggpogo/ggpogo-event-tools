@@ -454,26 +454,28 @@ export default {
   },
 };
 
-// ─── Note for the next version ──────────────────────────────────────
+// ─── What is still worth doing ──────────────────────────────────────
 //
-// This Worker's URL is published in a public page, so anything it will
-// return, anyone can ask it for. Today that is Garden Grove events,
-// including member usernames and display names, to any caller.
+// The name leak this file used to warn about is closed: as of v1.2.0
+// every name-bearing path requires a verified host. The note that used
+// to sit here, arguing the fix could not be Worker logic, was wrong and
+// has been removed rather than left to mislead the next reader.
 //
-// Adding more checks here cannot fix that. What fixes it is keeping
-// name-bearing calls out of the browser entirely:
+// What remains is smaller:
 //
-//   * Member search and the regulars panel don't need a live call. The
-//     scheduled handler above already pulls the full member list
-//     server-side once a day. Have it write names to a separate node
-//     with host-only read rules, and the browser never asks this Worker
-//     for a name at all.
+//   * The regulars panel still makes a live, name-bearing call for
+//     every pull. It does not have to. The scheduled handler already
+//     walks the full member list server-side once a day; if it wrote
+//     names to a host-only node, the historical view could read that
+//     instead and the browser would ask this Worker for a name only
+//     during a live raffle. Less traffic, fewer places names travel.
 //
-//   * The live check-in raffle is the one case that genuinely needs a
-//     fresh call during an event. That one should go through a Worker
-//     route that verifies a Firebase ID token and checks the caller
-//     against /roles/hosts/{uid}, so only a signed-in host can make it.
+//   * isHostUid costs one Firebase round trip per gated request. Fine
+//     at this volume. If it ever stops being fine, cache the uid-to-host
+//     answer in the isolate for a minute or two, the way the JWK set is
+//     cached — but keep the window short, so removing someone's host
+//     role takes effect quickly.
 //
-// Until those exist, don't ship anything that displays Campfire member
-// names to attendees, and treat member names from this proxy as
-// host-screen-only.
+//   * The cron is "0 3 * * *", which is 7 PM Pacific during standard
+//     time and 8 PM during daylight saving. Cloudflare crons are UTC
+//     only, so this drifts by an hour twice a year.
