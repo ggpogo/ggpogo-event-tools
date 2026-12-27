@@ -939,3 +939,32 @@ No Firebase rules change, no new paths, no change to the Worker.
 **Tooling note.** The component extractor used by the browser harness matched `  function name(` only, so it could not find `async function proxyFetch`. Fixed to accept both. Worth remembering: the harness silently tests less than you think when the extractor misses something.
 
 No Firebase rules change, no new paths.
+
+---
+
+## Session: de-risking the raffle by actually calling it (v2.36.0)
+
+The check-in raffle shipped in v2.30.0 and has sat at the top of the open-items list ever since with one line against it: never run at a live meetup. Three releases went by without that changing, because the obvious reading is that only a meetup can close it. Most of it can be closed from a desk, and doing so found three bugs that sixty offline assertions had not.
+
+**Exercise the real endpoint, not a fixture.** The pull was run against a real upcoming event through the host-gated proxy, and the app's own `planCheckInEntrants`, `checkInCountsByMember`, `normalizeEntrantName`, `campfireEntrantId` and `regularsBonusEntries` were run against that payload — extracted from the delivered file rather than retyped, and executed in the page so that 1,500 member names never entered an agent context.
+
+What it proved: the member shape is unchanged; a second pull adds nobody and reports all forty as already in; the regulars bonus caps correctly at three; member ids need no sanitising for Firebase keys. What it found that a fixture would not have: **`DECLINED` is a real `rsvp_status` in production data**. Nothing in the build plan ever named it — the design only ever discussed `CHECKED_IN` and `ACCEPTED`. The code excludes it correctly, because `wanted` is computed positively rather than by excluding a known-bad list, but that was luck of construction rather than a tested decision, and it is tested now.
+
+**The error path was worse than no error path.** A 401, 403 or 503 was wrapped in `throw new Error(proxyErrorMessage(...))` and handed to a catch that replaced it with advice about the proxy setting. The three statuses most likely to occur in practice — a stale sign-in, a non-host account, a role lookup hiccup — each produce a precise, actionable message, and all three were being discarded in favour of a guess. Trainer stats and Meetup Stats already had this right, calling `setError` and returning; the raffle was the odd one out and nobody noticed because nobody had made it fail.
+
+This is the general lesson. The host gate shipped the day before with careful, specific messages. Writing a good error message is half the job; the other half is confirming it reaches a screen.
+
+**A hang is worse than a failure.** During testing the proxy returned a transient Cloudflare 522 and the call sat for over ninety seconds. Nine subsequent calls to the same path succeeded in 0.3 to 2.2 seconds, and a direct call to the upstream returned in 2.3, so the blip was transient rather than a defect — but an unbounded `fetch` means a host at a prize table watches a button read "Pulling…" with no way to tell whether to wait or tap again. Bounded at 20 seconds with its own message. `proxyFetch` gained an optional init so a caller can pass a signal; the other two call sites were left alone, since neither runs under time pressure.
+
+**Isolate before you accuse.** The 522 looked at first like a defect in the Worker shipped hours earlier. Testing the upstream directly from the same origin, and a known-good Worker path as a control, separated the three possibilities in one call. Reaching for the diff first would have meant rewriting working code.
+
+**Files touched**
+
+- `event-tools/event-tools.html` — `APP_VERSION` v2.35.0 → v2.36.0. `proxyFetch` takes an optional init and forwards `signal`. New `PROXY_TIMEOUT_MS` and `proxyAbort`. The raffle `pull` now shows proxy status messages directly, bounds itself, distinguishes `AbortError`, and reports a write failure as a write failure.
+- `event-tools/ggpogo-event-tools-CHANGELOG.md` — v2.36.0 entry.
+- `CLAUDE.md` — Astra → Blocksy, member count, the Worker entry (which named the upstream API as if it were our Worker, and predated both the token and the host gate), the missing `gc:`/`an:`/`pl:`/`sc:` namespaces, the rules audit note, the verification chain, and a new WordPress administration section.
+- `event-tools/ggpogo-event-tools-engineering-breakdown.md` — this section.
+
+**Still open.** The `CHECKED_IN` transition and the Firebase write remain untested, because the test event is four days out and nobody has checked in. That residue is small and honest, and it is the part that genuinely needs a meetup.
+
+No Firebase rules change, no new paths.

@@ -642,3 +642,22 @@ The Meetup Stats fetch error blamed CORS. Topi's API sends CORS headers and so d
 **No Firebase rules change and no new paths.**
 
 Verified: the usual sanitizer checks, a real `@babel/preset-react` transform, the scope check, and 258 assertions against logic extracted from the delivered file plus 39 against the Worker. The Worker suite mints real RS256 tokens with a generated key and proves the verifier **accepts** a valid one, then refuses every way it should: no token, malformed, `alg: none`, HS256, unknown key id, missing key id, wrong audience, wrong issuer, expired, no expiry, issued in the future, no subject, signed by the wrong key, and a payload tampered with after signing. It also checks that 30 seconds of skew is tolerated, that the key set is cached rather than refetched, that a missing role node and an explicit `false` both mean "not a host", and that a failed lookup throws rather than returning false. The privacy brute force now covers all 1,023 roster-free section combinations.
+
+### v2.36.0 — The check-in raffle tells the truth when it fails
+No new features. Three fixes to the Campfire check-in pull, all of them found by exercising the real endpoint against a real upcoming event rather than by reading the code again.
+
+The check-in raffle shipped in v2.30.0 and has never run at a live meetup. That gap has sat at the top of the open-items list since. It cannot be closed from a desk, but most of it can: the pull was run against event `05cb99c3` (Tornadus, Thundurus and Landorus Raid Hour, 41 members) through the host-gated proxy, and the planning logic was run against that real payload. Three problems surfaced that offline assertions could not have found.
+
+**A specific error was being replaced with a worse one.** A 401, 403 or 503 from the proxy was wrapped in `throw new Error(proxyErrorMessage(...))` and handed to the catch below, which overwrote it with "Couldn't reach Campfire through the proxy. Try again, or check the proxy setting in Meetup Stats." So a host whose sign-in had simply gone stale was told to go and inspect a proxy URL that was never wrong, mid-raffle, with people waiting. Trainer stats and Meetup Stats already got this right — they call `setError` and return. The raffle now matches them.
+
+**The pull had no time limit.** During testing a transient Cloudflare 522 left the call hanging for over ninety seconds while the button read "Pulling…". A failure a host can see is recoverable; a frozen button at a prize table is not. The call is now bounded at 20 seconds by an `AbortController`, and an abort gets its own message saying nobody was added and to tap again. `proxyFetch` gained an optional init so a caller can pass a signal; the other two call sites are unchanged.
+
+**A failed Firebase write claimed to be a proxy problem.** If the pull succeeded but `FB.update` did not, the generic catch blamed Campfire. It now says the check-ins were pulled but could not be written into the draw.
+
+#### What the live payload confirmed
+
+The member shape is unchanged: `id`, `username`, `display_name`, `avatar_url`, `badges`, `rsvp_status`. `DECLINED` appears in real data and is correctly excluded by both entry modes, which was never explicitly tested because the build plan only ever named `CHECKED_IN` and `ACCEPTED`. Member ids need no sanitising for Firebase keys. A second pull against the same payload adds nobody and reports all 40 as already in. With the regulars bonus on, 40 people produced 98 entries with the per-person extra correctly capped at three. One member of the 41 has neither a display name nor a username and would appear as "Unnamed trainer" if drawn — working as designed, but worth knowing before it happens out loud.
+
+**Still genuinely untested:** the `CHECKED_IN` transition itself, because the test event is four days out and nobody has checked in yet, and the Firebase write path. The first real use should still be at an event with time to spare.
+
+**No Firebase rules change and no new paths.**

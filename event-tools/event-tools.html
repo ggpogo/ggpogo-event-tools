@@ -1,33 +1,22 @@
 <!--
-  v2.35.0 - Host-gated proxy, and three more report sections
-  The proxy no longer hands Campfire member names to anyone who finds
-  its URL, and the park report gained the numbers a parks or
-  partnership conversation actually turns on.
-  - SECURITY. Worker v1.2.0 requires the signed-in host's Firebase ID
-    token on every path that can return member names. The app sends it
-    on all three such calls: Trainer stats, the check-in raffle, and
-    Meetup Stats "Fetch live". A token is minted per person and lasts
-    an hour, so unlike a shared key it is safe to use from a page whose
-    source anyone can read. Paths carrying no names (/stats, and events
-    with upcoming=true) stay open.
-  - Deploy order matters: this version ships BEFORE Worker v1.2.0, so
-    there is never a moment when the live app is talking to a Worker
-    that refuses it.
-  - New report section, "Time spent here": scheduled person-hours at
-    the venue. Labelled as an upper bound in the report itself, because
-    it assumes everyone stayed the whole session.
-  - New report section, "When we're there": which days and start times,
-    as prose. This is what supports asking for lighting, restroom hours
-    or parking rather than general goodwill.
-  - New report section, "How long, and how loyal": years running, how
-    many people have ever attended, and counts at 50, 100 and 150
-    lifetime check-ins, from an endpoint the app had never called.
-    Club-wide and not venue-scopable, which the section says plainly,
-    so it is off by default.
-  - "Time spent here" and "When we're there" join the community preset;
-    both respect the venue scope.
-  - Corrected the Meetup Stats fetch error, which blamed CORS. Topi's
-    API sends CORS headers and so does the proxy.
+  v2.36.0 - The check-in raffle tells the truth when it fails
+  No new features. Three fixes to the check-in pull, all found by
+  exercising the real endpoint against a real upcoming event rather
+  than by reading the code again.
+  - FIX. A 401, 403 or 503 from the proxy was thrown into the catch
+    below, which replaced it with "check the proxy setting in Meetup
+    Stats". So a host whose sign-in had simply gone stale was sent to
+    fiddle with a URL that was never wrong. Those three now show their
+    own message, the way Trainer stats and Meetup Stats already did.
+  - FIX. The pull had no time limit. A transient Cloudflare 522 on
+    2026-12-27 left the call hanging for over ninety seconds, which
+    mid-raffle reads as a frozen button. Capped at 20 seconds, with a
+    message saying nobody was added and to tap again.
+  - FIX. A failed write into the draw reported a Campfire proxy
+    problem. It now says the pull worked but the write did not.
+  - Verified against the live API: member shape unchanged, DECLINED
+    correctly excluded, the regulars bonus caps at three extra entries,
+    and a second pull adds nobody.
   - No Firebase rules change and no new paths.
 -->
 <div id="ggpogo-event-tools-root" style="min-height: 100vh; width: 100%;"></div>
@@ -296,7 +285,7 @@
   // goes out without it, the Worker answers 401 or 403, and
   // proxyErrorMessage turns that into something the host can act on.
   // Guessing locally would just add a second, less accurate opinion.
-  async function proxyFetch(url) {
+  async function proxyFetch(url, init) {
     const headers = {};
     const user = auth.currentUser;
     if (user) {
@@ -307,7 +296,21 @@
         console.warn("Could not get an ID token for the proxy call", err);
       }
     }
-    return fetch(url, { headers });
+    const opts = { headers };
+    if (init) { if (init.signal) opts.signal = init.signal; }
+    return fetch(url, opts);
+  }
+
+  // A proxy call that hangs is worse than one that fails: the host taps
+  // "Pull check-ins", the button says "Pulling..." and nothing ever comes
+  // back. Observed once on 2026-12-27, a transient Cloudflare 522 that sat
+  // for over ninety seconds. Bound the wait and let them tap again.
+  const PROXY_TIMEOUT_MS = 20000;
+
+  function proxyAbort(ms) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), ms ? ms : PROXY_TIMEOUT_MS);
+    return { signal: controller.signal, done: () => clearTimeout(timer) };
   }
 
   function proxyErrorMessage(status) {
@@ -4872,14 +4875,21 @@
       setError("");
       setResult(null);
       setCacheMissing(false);
+      const guard = proxyAbort();
       try {
         // The live endpoint: for an event that has not finished this
         // reads Campfire there and then, rather than Topi's hourly copy.
         const params = new URLSearchParams({ events: eventId });
         const base = proxyBase ? proxyBase : "https://cmpf-tools.de/api";
-        const res = await proxyFetch(`${base}/events?${params.toString()}`);
+        const res = await proxyFetch(`${base}/events?${params.toString()}`, { signal: guard.signal });
+        // These three say exactly what to do about them, so show them as
+        // they are. Throwing here would hand them to the catch below,
+        // which would replace good advice with a guess about the proxy.
         if (res.status === 401 || res.status === 403 || res.status === 503) {
-          throw new Error(proxyErrorMessage(res.status));
+          guard.done();
+          setError(proxyErrorMessage(res.status));
+          setBusy(false);
+          return;
         }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
@@ -4910,12 +4920,23 @@
             };
           }
           const ok = await FB.update(updates);
-          if (!ok) throw new Error("write failed");
+          if (!ok) {
+            guard.done();
+            setError("Pulled the check-ins, but couldn't write them into the draw. Try again.");
+            setBusy(false);
+            return;
+          }
         }
         setResult({ added: plan.toAdd.length, checkedIn: plan.checkedIn, accepted: plan.accepted, alreadyIn: plan.alreadyIn, matchedByName: plan.matchedByName, at: Date.now() });
       } catch (e) {
-        setError("Couldn't reach Campfire through the proxy. Try again, or check the proxy setting in Meetup Stats.");
+        const aborted = e ? e.name === "AbortError" : false;
+        if (aborted) {
+          setError("Campfire took too long to answer. Nobody was added. Tap to try again.");
+        } else {
+          setError("Couldn't reach Campfire through the proxy. Try again, or check the proxy setting in Meetup Stats.");
+        }
       }
+      guard.done();
       setBusy(false);
     };
 
@@ -13545,7 +13566,7 @@
   // Bump this with every release so the live page always shows what's
   // actually deployed — no more guessing whether a paste went through,
   // or which version is live when reporting a field issue.
-  const APP_VERSION = "v2.35.0";
+  const APP_VERSION = "v2.36.0";
 
   function VersionFooter() {
     return (

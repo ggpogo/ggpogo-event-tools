@@ -6,7 +6,7 @@ Read by Claude Code (and any AI assistant working in this repo) as persistent pr
 
 ## Community context
 
-**GGPoGo** — the Garden Grove Pokémon GO community, founded January 21, 2024. 6,600+ members. Eric (founder, primary organizer) is a Niantic Community Ambassador; Daniel (Ironbear1777) is co-ambassador. Contact: gardengrovepogo@gmail.com.
+**GGPoGo** — the Garden Grove Pokémon GO community, founded January 21, 2024. 8,200+ members. Eric (founder, primary organizer) is a Niantic Community Ambassador; Daniel (Ironbear1777) is co-ambassador. Contact: gardengrovepogo@gmail.com.
 
 **Content rules for anything user-facing:** don't endorse dataminers, unofficial map trackers, or paid third-party raid services. Only link official Niantic sources and well-established community tools.
 
@@ -17,7 +17,9 @@ Read by Claude Code (and any AI assistant working in this repo) as persistent pr
 Mixed workspace for two interconnected projects:
 
 1. **Event Tools** — single-file React 18 UMD + Babel Standalone + Firebase compat SDK web app. Deployed as a WordPress Custom HTML block on ggpogo.com/event-tools/. No build pipeline.
-2. **GGPoGo.com website** — WordPress + Astra + Gutenberg. Canonical stylesheet pasted into Appearance → Customize → Additional CSS. Per-page Custom HTML blocks for Events, Map, etc.
+2. **GGPoGo.com website** — WordPress + **Blocksy** + Gutenberg, "3a papercraft" design language. Canonical stylesheet pasted into Appearance → Customize → Additional CSS. Per-page Custom HTML blocks for Events, Map, etc. The stylesheet itself lives in the separate `ggpogo-website` repo, not here.
+
+   Astra is gone. It was the pre-3a theme and was deleted from the server on 2026-12-27 along with Hello Elementor, Ipsum, Twenty Twenty-Three and Twenty Twenty-Four. Only **Blocksy** (active) and **Twenty Twenty-Five** (fallback) remain installed. Anything in this repo still describing an Astra-era build is historical.
 
 ---
 
@@ -122,6 +124,14 @@ Reuse existing custom properties. Never introduce a new color token without expl
 
 Local `@babel/core` verification does not catch CDN version drift — the pin is confirmed by reading the file.
 
+**Beyond the grep checks**, the chain that has actually caught real bugs, in order:
+
+1. Real `@babel/preset-react` transform of the extracted script block (`verify-transform.js`).
+2. `node --check` on the transformed output.
+3. **`undefined-check.js`** — walks `Program.scope.globals` on the transformed bundle against an allowlist of genuine runtime globals. This is the one that catches a call to a state setter deleted in a refactor: valid syntax, so Babel and `node --check` both pass, and it would have thrown at runtime. Verified by planting the bug back and confirming it reports.
+4. Node simulations of the changed pure functions, extracted from the delivered file rather than retyped.
+5. **Render it and look at it.** Serve the real file locally with the four CDN scripts repointed at `node_modules`, load it in Playwright, screenshot. **Install `@babel/standalone@7.29.7` specifically** — npm's latest is 8.x and fails with "importSource cannot be set when runtime is classic", which looks like a bug in the file and is not. Serve with `charset=utf-8` or the preview shows mojibake that is also not real.
+
 ---
 
 ## Tooling gotchas
@@ -142,12 +152,20 @@ Local `@babel/core` verification does not catch CDN version drift — the pin is
 6. Hard reload in incognito
 
 ### Event Tools
-1. Copy full `event-tools/event-tools.html`
+1. Copy full `event-tools/event-tools.html`. For an agent-driven deploy, **push first and have wp-admin fetch the file from `raw.githubusercontent.com` pinned to the commit SHA**, then write it into the block with `wp.data.dispatch("core/block-editor").updateBlockAttributes()` followed by `savePost()`. The file is ~730KB; fetching it in-page keeps it out of the agent's context entirely.
 2. Edit page id 149 → Custom HTML block → paste (replace all)
 3. Update
 4. Purge caches (same as CSS)
 5. Hard reload in incognito
 6. **Confirm `APP_VERSION` shows at bottom-left of live page and matches delivery.**
+
+---
+
+## WordPress site administration
+
+As of 2026-12-27 ggpogo.com is connected to WordPress.com via **Jetpack 16.5.3**, so plugin and theme management, site settings and page metadata can be driven through connector tools instead of clicking through wp-admin. Deploying `event-tools.html` is the exception and still goes through wp-admin, because pushing ~730KB of page content through a connector call defeats the point.
+
+Jetpack's own **Protect** (brute-force login) module overlaps SiteGround's Security Optimizer. Jetpack's performance modules (image CDN, lazy loading, Boost) are off and should stay off — Speed Optimizer owns delivery.
 
 ---
 
@@ -164,8 +182,14 @@ App-feature namespaces use `name:path` (colon-separated):
 - `cd:` — **Code Drop** (`cd:codes`, `cd:session`, `cd:claims`, `cd:sessionLog`, `cd:settings`, `cd:history`)
 - `gw:` — **Giveaways** (`gw:session`, `gw:prizes`, `gw:entrants`, `gw:draws`, `gw:history`, `gw:templates`)
 - `pp:` — **Passport** (`pp:session`, `pp:checkInLog`, `pp:history`)
-- `stats:` — **Meetup Stats** aggregates, host-only (`stats:settings`, `stats:cache`, `stats:snapshots`)
+- `gc:` — **Gacha** (`gc:prizes`, `gc:session`, `gc:spins`)
+- `an:` — **Announcements** (`an:current`) — public read, host write
+- `pl:` — **Poll** (`pl:session`, `pl:votes/{fp}`, `pl:counts`)
+- `sc:` — **Schedule** (`sc:items/{pushId}` public read / host write; `sc:templates/{pushId}` host-only both ways)
+- `stats:` — **Meetup Stats** and **Trainer stats**, host-only (`stats:settings`, `stats:cache`, `stats:snapshots`)
 - `settings:` — Public-readable feature settings (`settings:branding`, `settings:passport`)
+
+`stats:cache` is written nightly by the Worker cron and **deliberately carries no names** — members are stripped to `{id, rsvp_status}`. Trainer stats holds names in memory only and never writes them back. Keep it that way: that node is readable by any signed-in user at the rule layer.
 
 Identity paths use plain hierarchy (no colon):
 
@@ -175,7 +199,7 @@ Identity paths use plain hierarchy (no colon):
 
 ### Rules audit note
 
-Host-only paths (`cd:history`, `gw:history`, `gw:draws`, `stats:*`, `gw:templates`) currently use `auth != null` — any signed-in user could read/write them at the rule layer. Acceptable now because they're only referenced from host-only UI components non-hosts never see. Tightening to check the host role in the rules is on the backlog.
+Host-only paths (`cd:history`, `gw:history`, `gw:draws`, `stats:*`, `gw:templates`, `sc:templates`) currently use `auth != null` — any signed-in user could read/write them at the rule layer. Acceptable *so far* because they're only referenced from host-only UI components non-hosts never see, and because `stats:cache` holds no names. Tightening these to check `root.child('roles/hosts').child(auth.uid).val() === true` is on the backlog, and is the obvious next security step now that the proxy itself is gated.
 
 Full path detail, per-item shapes, and the write-constraint expressions live in `event-tools/ggpogo-engineering-reference.md` and `event-tools/firebase-database-rules.json`.
 
@@ -186,7 +210,11 @@ Full path detail, per-item shapes, and the write-constraint expressions live in 
 - **Google Calendar ID:** `0b71cbdb2aa62006ef5ae863c91dfe647ae938a078ab0971a77c9b0d8910cbdc@group.calendar.google.com`
 - **Calendar API key:** `AIzaSyAQjDnfy-kcFX4T6yyq96fgw5RWTze6Xdc` (Calendar API only). In JS files it must be encoded — the `@` in the Calendar ID is `\u0040` (see pre-delivery checklist item 2).
 - **Campfire deep link:** `https://campfire.onelink.me/eBr8?af_dp=campfire://&af_force_deeplink=true&deep_link_sub1=cj1jbHVicyZjPTM3NzgzYzEyLWYzNWYtNDg4Yy04ZmQxLTM2ZWEyYjJlNGE0ZCZpPXRydWU=`
-- **Cloudflare Worker (Campfire CORS proxy):** `https://cmpf-tools.de/api` — also runs a scheduled 7 PM Pacific cron for daily Campfire data fetch. Source in `workers/campfire-cors-proxy-worker.js`.
+- **Campfire Tools API (upstream, Topi's):** `https://cmpf-tools.de/api`. Requires `Authorization: Bearer cft_…`. **The token never goes in `event-tools.html`** — that page is public, and this is exactly how `SYNC_TRIGGER_KEY` leaked in v2.25.0. It lives only as a Cloudflare Worker secret.
+- **Cloudflare Worker (Campfire proxy):** `https://ggpogo-campfire-proxy.nianiiki14.workers.dev`, source in `workers/campfire-cors-proxy-worker.js`, currently **v1.2.0**. It holds the API token, enforces a path allowlist and a club lock, and gates names. Also runs the daily stats cron (`0 3 * * *` UTC = 7 PM Pacific in winter, 8 PM in summer; Cloudflare crons are UTC only, so it drifts an hour twice a year).
+  - **Host gate (v1.2.0).** Any path that can return member names requires the header `X-GGPoGo-Auth: <Firebase ID token>`. The Worker verifies it for real — RS256 against Google's JWK set for `ggpogo-tools-us`, plus alg, kid, aud, iss, exp, iat, sub — then checks the uid against `/roles/hosts/{uid}`. Client side this is `proxyFetch()`, which attaches the token; a 401/403/503 goes through `proxyErrorMessage()` and must be shown as-is, never swallowed by a generic catch (that bug was fixed in v2.36.0).
+  - Paths with no names stay open on purpose: `/clubs/{id}/stats` and `/clubs/{id}/events?upcoming=true`.
+  - **Deploy order:** ship the app before the Worker whenever the app starts sending something new, so the live page is never talking to a Worker that refuses it.
 
 ---
 
