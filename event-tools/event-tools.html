@@ -1,28 +1,29 @@
 <!--
-  v2.37.0 - The report can finally show three years
-  The printable report could only ever see twelve months, because it
-  inherited Trainer stats' window. The nightly cache has held every
-  event since January 2024 the whole time.
-  - NEW report section, "Year by year": events, check-ins and average
-    per event for each year since the group started, with a chart, a
-    table and the change between the first and last charted year. It
-    joins the community preset. Reads the nightly cache, which carries
-    no names, so it adds nothing to a no-names report's exposure and
-    needs no extra network call.
-  - Charts from 2025 on purpose. Campfire check-in rewards arrived with
-    Community Ambassador status in January 2025; before that, checking
-    in earned nothing, so 2024's counts measure app use rather than
-    attendance. Plotting across that boundary would show a jump that is
-    mostly a change in measurement. 2024 stays in the table, greyed,
-    and the report says in words that real attendance was higher.
-  - The cache now keeps end_time, address, lat and long (Worker v1.3.0
-    and the app's own writer, which must stay in step). None of these
-    name anyone. They are what lets three years of history be filtered
-    to one park instead of being club-wide forever, which matters when
-    the report's whole argument is foot traffic to that park.
-  - A cache written before this change reports that it cannot be
-    scoped, and the report says so, rather than quietly widening a park
-    report to the whole club.
+  v2.38.0 - Year against year, month by month
+  The printable report's two charts were the weakest things in it. One
+  was unreadable on paper; the other said less than the data could.
+  - REPLACED the "Year by year" chart. Two bars for two years became
+    twelve month slots with a bar per year, so seasonality and growth
+    read in one picture. For Garden Grove Park that says 2026 was ahead
+    of 2025 in eleven of twelve months, which is a stronger and more
+    checkable claim than a single percentage.
+  - The one month that went the other way is labelled on the chart and
+    named in the text, with the event count that explains it. A chart in
+    which everything rises invites more doubt than one that does not.
+  - FIXED for the turn of the year. A calendar-year chart run in
+    February would have shown this year "collapsing" against last. The
+    comparison now uses only the months that have actually happened,
+    against the same months a year earlier, and the table marks the part
+    year. Nothing visible today; everything in January.
+  - REMOVED the per-event chart from the community preset. At a
+    12-month window it is 171 columns on a printed page at roughly two
+    pixels each. It stays on screen, where it scrolls and a column can
+    be tapped, and in the internal preset.
+  - New axisCeil, finer than niceCeil, so a peak of 5,221 tops its axis
+    at 6,000 instead of 10,000 with half the chart empty.
+  - Series colours checked rather than assumed: the pair separates at
+    deltaE 21 under every colour-vision simulation and clears contrast
+    against white.
   - No Firebase rules change and no new paths.
 -->
 <div id="ggpogo-event-tools-root" style="min-height: 100vh; width: 100%;"></div>
@@ -3066,7 +3067,11 @@
       // the opposite of the argument this report exists to make. It
       // stays available for a sponsor conversation, where distribution
       // reach genuinely is the point, and is ticked on by hand.
-      sections: ["headline", "totals", "history", "growth", "hours", "perEvent", "frequency", "busiest", "pattern"],
+      // "perEvent" is deliberately absent. At a 12-month window it is
+      // 171 columns on a printed page, roughly two pixels each, and
+      // nothing in it can be read. It stays on screen, where it scrolls
+      // and a column can be tapped, and in the internal preset.
+      sections: ["headline", "totals", "history", "growth", "hours", "frequency", "busiest", "pattern"],
     },
     {
       key: "internal",
@@ -3311,6 +3316,130 @@
       totalEvents,
       totalCheckIns,
       firstYear: rows.length > 0 ? rows[0].year : null,
+    };
+  }
+
+  // Short forms sit under the axis; prose gets the full name, because
+  // "The exception is Aug." reads like a telegram.
+  const MONTH_LABELS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const MONTH_NAMES = ["January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December"];
+
+  // A finer axis ceiling than niceCeil. niceCeil steps 1, 2, 5, 10, so a
+  // peak of 5,221 rounds to 10,000 and half the chart is empty air. The
+  // shared one is left alone because the per-event and distribution
+  // charts are built on it and three assertions pin its values.
+  function axisCeil(v) {
+    if (!(v > 0)) return 0;
+    const mag = Math.pow(10, Math.floor(Math.log10(v)));
+    const n = v / mag;
+    const steps = [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10];
+    for (const step of steps) {
+      if (n <= step) return step * mag;
+    }
+    return 10 * mag;
+  }
+
+  // Pure: check-ins laid out as calendar months by year, optionally
+  // scoped to one venue.
+  //
+  // A rolling twelve-month window has a part-month at each end, which
+  // either needs apologising for in a caption or quietly misleads. Fixed
+  // January-to-December buckets have neither problem, and comparing the
+  // same month across two years shows seasonality and growth in one
+  // picture rather than two.
+  function monthlyByYear(cacheEvents, centre, nowMs) {
+    const now = typeof nowMs === "number" ? nowMs : Date.now();
+    const yf = new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", year: "numeric" });
+    const mf = new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", month: "numeric" });
+    const nowD = new Date(now);
+    const thisYear = yf.format(nowD);
+    const monthsElapsed = Number(mf.format(nowD));
+    const byYear = new Map();
+    let located = 0;
+    let considered = 0;
+    for (const e of cacheEvents || []) {
+      if (!e) continue;
+      if (!e.time) continue;
+      const t = Date.parse(e.time);
+      if (!Number.isFinite(t)) continue;
+      if (t > now) continue;
+      considered++;
+      const lat = e.lat != null ? Number(e.lat) : NaN;
+      const long = e.long != null ? Number(e.long) : NaN;
+      const hasLoc = Number.isFinite(lat) ? Number.isFinite(long) : false;
+      if (hasLoc) located++;
+      if (centre) {
+        if (!hasLoc) continue;
+        if (metresBetween(centre, { lat, long }) >= VENUE_RADIUS_M) continue;
+      }
+      const d = new Date(t);
+      const year = yf.format(d);
+      const idx = Number(mf.format(d)) - 1;
+      if (!(idx >= 0)) continue;
+      if (idx > 11) continue;
+      let row = byYear.get(year);
+      if (!row) {
+        row = { year, months: [0,0,0,0,0,0,0,0,0,0,0,0], events: [0,0,0,0,0,0,0,0,0,0,0,0], total: 0, eventTotal: 0 };
+        byYear.set(year, row);
+      }
+      let checkIns = 0;
+      for (const m of e.members || []) {
+        if (!m) continue;
+        if (m.rsvp_status === "CHECKED_IN") checkIns++;
+      }
+      row.months[idx] += checkIns;
+      row.events[idx]++;
+      row.total += checkIns;
+      row.eventTotal++;
+    }
+    const years = [...byYear.values()].sort((a, b) => (a.year < b.year ? -1 : 1));
+    for (const y of years) {
+      // Only COMPLETED months count. The month in progress is a part
+      // month, and setting it against a whole one is how a report run on
+      // the first of February announces that February collapsed by 100%.
+      // So the current month is excluded from the comparison and from
+      // the chart, and the caveat says so.
+      const current = y.year === thisYear;
+      y.complete = current ? monthsElapsed - 1 : 12;
+      if (y.complete < 0) y.complete = 0;
+      y.partial = y.complete < 12;
+      y.inProgressMonth = current ? monthsElapsed - 1 : null;
+    }
+    return { years, locatable: located > 0, eventsConsidered: considered, scoped: centre ? true : false };
+  }
+
+  // Pure: the like-for-like read of the two most recent years. When the
+  // current year is still running this compares only the months that
+  // have actually happened, against the same months last year. Without
+  // that, every January this report would announce a 90% collapse.
+  function monthlyComparison(years) {
+    if (!years) return null;
+    if (years.length < 2) return null;
+    const prev = years[years.length - 2];
+    const latest = years[years.length - 1];
+    const n = latest.complete;
+    if (!(n > 0)) return null;
+    let a = 0;
+    let b = 0;
+    let up = 0;
+    let down = 0;
+    let lone = null;
+    for (let i = 0; i < n; i++) {
+      a += prev.months[i];
+      b += latest.months[i];
+      if (latest.months[i] > prev.months[i]) up++;
+      if (latest.months[i] < prev.months[i]) { down++; lone = i; }
+    }
+    if (down !== 1) lone = null;
+    return {
+      monthsCompared: n, partial: latest.partial,
+      prevYear: prev.year, latestYear: latest.year,
+      prevTotal: a, latestTotal: b,
+      pct: a > 0 ? Math.round(((b - a) / a) * 100) : null,
+      up, down, loneDownMonth: lone,
+      loneDownPrevEvents: lone !== null ? prev.events[lone] : null,
+      loneDownLatestEvents: lone !== null ? latest.events[lone] : null,
     };
   }
 
@@ -3934,6 +4063,64 @@
     return `<svg width="${vbW}" viewBox="0 0 ${vbW} ${geom.height}" style="max-width:100%;height:auto" preserveAspectRatio="xMinYMin meet">${parts.join("")}</svg>`;
   }
 
+  // Pure: grouped columns, twelve month slots, one bar per year.
+  // Two series is inside the comfortable range for colour alone, and a
+  // legend names them, so identity never rests on hue by itself.
+  // Only two bars are labelled: the peak and the single month that went
+  // the other way, because a number on every bar is noise.
+  function yearMonthChartSvgMarkup(years, colPrev, colLatest, ink, inkSoft, inkMute, edge, downIdx) {
+    const plotH = 200;
+    const gutter = 48;
+    const slot = 58;
+    const barW = 22;
+    const gap = 3;
+    const pad = (slot - (barW * 2 + gap)) / 2;
+    let peak = 0;
+    for (const y of years) {
+      for (const v of y.months) { if (v > peak) peak = v; }
+    }
+    const top = axisCeil(peak);
+    const plotW = MONTH_LABELS.length * slot;
+    const parts = [];
+    for (let i = 0; i <= 4; i++) {
+      const v = top * i / 4;
+      const y = plotH - (top > 0 ? (v / top) * plotH : 0);
+      parts.push(`<line x1="0" y1="${y.toFixed(1)}" x2="${plotW}" y2="${y.toFixed(1)}" stroke="${i === 0 ? inkMute : edge}" stroke-width="1"/>`);
+      parts.push(`<text x="-8" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="10.5" fill="${inkMute}">${Math.round(v).toLocaleString()}</text>`);
+    }
+    const prev = years.length > 1 ? years[years.length - 2] : null;
+    const latest = years[years.length - 1];
+    MONTH_LABELS.forEach((label, i) => {
+      const x0 = i * slot + pad;
+      const draw = (val, x, fill) => {
+        if (!(val > 0)) return;
+        const h = top > 0 ? (val / top) * plotH : 0;
+        parts.push(`<path d="${barPathUp(x, plotH - h, barW, h, 4)}" fill="${fill}"/>`);
+      };
+      // Nothing is drawn for a month still in progress: a part month
+      // beside a whole one reads as a fall that has not happened.
+      const inProgress = latest.inProgressMonth !== null ? i === latest.inProgressMonth : false;
+      const beyond = latest.complete !== undefined ? i >= latest.complete : false;
+      if (prev) draw(prev.months[i], x0, colPrev);
+      if (!inProgress) { if (!beyond) draw(latest.months[i], x0 + (prev ? barW + gap : 0), colLatest); }
+      const isPeak = latest.months[i] === peak ? true : (prev ? prev.months[i] === peak : false);
+      const isDown = i === downIdx;
+      if (isPeak || isDown) {
+        if (prev) {
+          const base = prev.months[i];
+          if (base > 0) {
+            const pct = Math.round(((latest.months[i] - base) / base) * 100);
+            const h = top > 0 ? (Math.max(latest.months[i], base) / top) * plotH : 0;
+            parts.push(`<text x="${(x0 + barW + gap / 2 + barW / 2).toFixed(1)}" y="${(plotH - h - 7).toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="700" fill="${pct < 0 ? "#A82A20" : ink}">${pct >= 0 ? "+" : ""}${pct}%</text>`);
+          }
+        }
+      }
+      parts.push(`<text x="${(i * slot + slot / 2).toFixed(1)}" y="${plotH + 16}" text-anchor="middle" font-size="10.5" fill="${inkSoft}">${label}</text>`);
+    });
+    const vbW = plotW + gutter;
+    return `<svg width="${vbW}" viewBox="${-gutter} -16 ${vbW} ${plotH + 38}" style="max-width:100%;height:auto" preserveAspectRatio="xMinYMin meet">${parts.join("")}</svg>`;
+  }
+
   // Build the printable report from the chosen sections. Static HTML
   // with no scripts and no external requests, so it renders the same
   // offline and the browser's own "Save as PDF" is the export.
@@ -4046,9 +4233,32 @@
         const charted = h.rows.filter(r => Number(r.year) >= CHECKIN_REWARDS_FROM_YEAR);
         const early = h.rows.filter(r => Number(r.year) < CHECKIN_REWARDS_FROM_YEAR);
         const parts = ["<section><h2>Year by year</h2>"];
-        if (charted.length > 0) {
-          const bars = charted.map(r => ({ label: r.year, count: r.checkIns }));
-          parts.push(binsChartSvgMarkup(bars, c.blueDeep, c.ink, c.inkSoft));
+        // The grouped monthly chart, when there is month detail for the
+        // charted years. Only the two most recent are drawn: a third
+        // series turns a comparison into a thicket, and the table below
+        // carries every year anyway.
+        const monthly = opts.monthly;
+        let cmp = null;
+        if (monthly) {
+          const drawable = monthly.years.filter(y => Number(y.year) >= CHECKIN_REWARDS_FROM_YEAR);
+          const pair = drawable.slice(-2);
+          if (pair.length > 0) {
+            cmp = monthlyComparison(pair);
+            const downIdx = cmp ? cmp.loneDownMonth : null;
+            parts.push(yearMonthChartSvgMarkup(pair, c.orangeDeep, c.blueDeep, c.ink, c.inkSoft, c.inkMute, c.paperEdge, downIdx));
+            if (pair.length > 1) {
+              parts.push(
+                `<div class="legend"><span><i style="background:${c.orangeDeep}"></i>${escapeReportText(pair[0].year)}</span>` +
+                `<span><i style="background:${c.blueDeep}"></i>${escapeReportText(pair[1].year)}</span></div>`
+              );
+            }
+          }
+        }
+        if (!monthly) {
+          if (charted.length > 0) {
+            const bars = charted.map(r => ({ label: r.year, count: r.checkIns }));
+            parts.push(binsChartSvgMarkup(bars, c.blueDeep, c.ink, c.inkSoft));
+          }
         }
         parts.push(
           "<table><thead><tr><th>Year</th><th class=\"num\">Events</th><th class=\"num\">Check-ins</th><th class=\"num\">Avg per event</th></tr></thead><tbody>"
@@ -4063,15 +4273,36 @@
           );
         }
         parts.push("</tbody></table>");
-        if (charted.length > 1) {
-          const a = charted[0];
-          const z = charted[charted.length - 1];
-          if (a.checkIns > 0) {
-            const pct = Math.round(((z.checkIns - a.checkIns) / a.checkIns) * 100);
-            parts.push(
-              `<p class="lede" style="margin-top:10px">Between ${escapeReportText(a.year)} and ${escapeReportText(z.year)}, check-ins went from <b>${a.checkIns.toLocaleString()}</b> to <b>${z.checkIns.toLocaleString()}</b>, a change of <b>${pct >= 0 ? "+" : ""}${pct}%</b>, across a broadly steady number of events.</p>`
-            );
+        if (cmp) {
+          // "Across January to January" is what a template writes and a
+          // person never would.
+          const one = cmp.monthsCompared === 1;
+          const span = one
+            ? escapeReportText(MONTH_NAMES[0])
+            : `${escapeReportText(MONTH_NAMES[0])} to ${escapeReportText(MONTH_NAMES[cmp.monthsCompared - 1])}`;
+          const lead = cmp.partial
+            ? (one
+                ? `In ${span} ${escapeReportText(cmp.latestYear)}, measured against the same month of ${escapeReportText(cmp.prevYear)}, `
+                : `Across ${span} ${escapeReportText(cmp.latestYear)}, measured against the same months of ${escapeReportText(cmp.prevYear)}, `)
+            : `Against ${escapeReportText(cmp.prevYear)}, `;
+          const bits = [];
+          bits.push(`${lead}check-ins went from <b>${cmp.prevTotal.toLocaleString()}</b> to <b>${cmp.latestTotal.toLocaleString()}</b>${cmp.pct !== null ? `, a change of <b>${cmp.pct >= 0 ? "+" : ""}${cmp.pct}%</b>` : ""}.`);
+          if (cmp.monthsCompared > 1) {
+            if (cmp.up > 0) {
+              bits.push(`${escapeReportText(cmp.latestYear)} was ahead in <b>${cmp.up} of ${cmp.monthsCompared}</b> months.`);
+            }
           }
+          // Name the exception rather than leaving a reader to find it.
+          // A chart in which everything rises invites more doubt than
+          // one month that does not, explained.
+          if (cmp.loneDownMonth !== null) {
+            const nm = MONTH_NAMES[cmp.loneDownMonth];
+            const evNow = cmp.loneDownLatestEvents;
+            const evWas = cmp.loneDownPrevEvents;
+            const why = (evNow !== null) ? (evWas !== null ? ` The group ran ${evNow} event${evNow === 1 ? "" : "s"} that month against ${evWas} the year before.` : "") : "";
+            bits.push(`The exception is <b>${escapeReportText(nm)}</b>.${why}`);
+          }
+          parts.push(`<p class="lede" style="margin-top:10px">${bits.join(" ")}</p>`);
         }
         // The two things a reader could otherwise work out for
         // themselves and stop trusting the page over.
@@ -4083,6 +4314,11 @@
         if (venueLabel) {
           if (!h.scoped) {
             caveats.push(`These yearly figures are club-wide rather than limited to ${escapeReportText(venueLabel)}, because the saved history does not yet record where each event was held.`);
+          }
+        }
+        if (cmp) {
+          if (cmp.partial) {
+            caveats.push(`${escapeReportText(cmp.latestYear)} is still running, so its row in the table is a part year. The chart and the comparison above use only months that have finished, so the month in progress is not shown.`);
           }
         }
         if (caveats.length > 0) parts.push(`<p class="caveat">${caveats.join(" ")}</p>`);
@@ -4531,6 +4767,14 @@
       return yearlyHistory(cachedEvents, centre);
     }, [cachedEvents, scopeKey, activeVenue]);
 
+    // The same history as calendar months, for the year-against-year
+    // chart. Same scope, same source, so the two can never disagree.
+    const monthly = useMemo(() => {
+      if (!cachedEvents) return null;
+      const centre = scopeKey === "__all" ? null : (activeVenue ? activeVenue.centre : null);
+      return monthlyByYear(cachedEvents, centre);
+    }, [cachedEvents, scopeKey, activeVenue]);
+
     const lapsedDays = data ? Math.max(14, Math.round(data.days / 3)) : 30;
     const filterLabel = (ROSTER_FILTERS.find(f => f.key === filterKey) || ROSTER_FILTERS[0]).label;
     const perEvent = scoped ? (scoped.eventCount > 0 ? Math.round(scoped.checkInTotal / scoped.eventCount) : 0) : 0;
@@ -4558,7 +4802,7 @@
         title: activePreset.title,
         subtitle: prefs.subtitle,
         codeMap, prizeMap, tenure,
-        history,
+        history, monthly,
         scopedRaw,
         venueLabel: scopeKey === "__all" ? "" : scopeLabel,
         excludedEvents,
@@ -13735,7 +13979,7 @@
   // Bump this with every release so the live page always shows what's
   // actually deployed — no more guessing whether a paste went through,
   // or which version is live when reporting a field issue.
-  const APP_VERSION = "v2.37.0";
+  const APP_VERSION = "v2.38.0";
 
   function VersionFooter() {
     return (

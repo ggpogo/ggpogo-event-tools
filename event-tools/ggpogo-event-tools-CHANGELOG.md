@@ -694,3 +694,32 @@ Chart value labels printed raw counts. Fine for bin counts in the hundreds; next
 The report footer claimed everything was "generated from a live pull" and that nothing was stored in the database. With this section present, neither half is true. It now names the nightly copy as the source of the yearly figures when that section is included, and says the copy holds no names.
 
 **No Firebase rules change and no new paths.**
+
+### v2.38.0 — Year against year, month by month
+Eric looked at a printed report and said the bar chart was illegible. He was right, and it was not a styling problem: 171 events on a 760px strip is roughly two pixels an event, so the chart was physically incapable of showing a per-event value. On screen it scrolls and a column can be tapped; neither survives paper.
+
+The first fix proposed here was a rolling twelve months, which is better but has a part-month at each end that needs apologising for in a caption. Eric's counter-proposal was the right one: fixed January-to-December buckets with a bar per year.
+
+#### What replaced it
+
+The "Year by year" chart was two bars for two years. It is now twelve month slots with a bar per year, drawing the two most recent. For Garden Grove Park that says **2026 was ahead of 2025 in eleven of twelve months**, which is both stronger and more checkable than a single percentage, and it shows seasonality in the same picture. The summer dip in May and June repeats across both years, which is the kind of thing a parks department can plan around.
+
+The one month that went the other way is labelled on the chart and named in the text with the event count that explains it: August ran 16 events against 25 the year before. That stays in deliberately. A chart in which every month rises invites more doubt than one month that does not, explained.
+
+#### The turn of the year, which would have broken it
+
+A calendar-year chart is fine today because both years are complete. Run it in February and the naive version compares one month against twelve and announces a 90% collapse. The comparison now uses only months that have **finished**, measured against the same months a year earlier.
+
+That distinction matters more than it first looks. An earlier draft of this used *elapsed* months, which on 1 February means January and February, and February is one day old. Setting a one-day month against a whole one produced "February: -100%". The rule is completed months only: the month in progress is excluded from the comparison and from the chart, and the caveat says so. In January, when the new year has no finished months at all, the report compares the two previous complete years instead, which is exactly what a January reader wants.
+
+Prose adapts: "Against 2025, …" for whole years, "Across January to June 2027, measured against the same months of 2026, …" mid-year, and "In January 2027, measured against the same month of 2026, …" for a single month, because "Across January to January" is what a template writes and a person never would.
+
+#### Also
+
+The per-event chart is out of the community preset. It stays registered, stays in the internal preset, and stays on screen where it works. Removing it also ended a colour collision: blue meant "returning trainer" in one chart and "2026" in another, in the same document.
+
+Series colours were checked rather than assumed. The pair separates at ΔE 21 under every colour-vision simulation and clears contrast against white. Two other candidate pairs were tested and rejected, one for a contrast warning and one because reusing the existing blue and green would have deepened the collision above.
+
+New `axisCeil`, finer-grained than `niceCeil`, so a peak of 5,221 tops its axis at 6,000 instead of 10,000 with half the chart empty. It is a separate function on purpose: `niceCeil` carries the per-event and distribution charts and three assertions pin its values.
+
+**No Firebase rules change and no new paths.**

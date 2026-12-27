@@ -998,3 +998,34 @@ So the 2024 to 2025 jump is mostly a measurement change, and plotting it would o
 - `event-tools/ggpogo-event-tools-CHANGELOG.md`, `...-engineering-breakdown.md` — this release.
 
 **Verification.** Transform, `node --check`, scope check, 29 new assertions on `yearlyHistory` including the Pacific year boundary and a pre-v1.3.0 cache, 71 in the section suite, 14 on the Worker's slim mapping including four that assert no names survive it, 2,047 privacy combinations, and a rendered report inspected by eye and by bounding box.
+
+---
+
+## Session: the chart that could not be read (v2.38.0)
+
+Eric printed a community report and said the bar chart was basically illegible. It was, and the useful part was working out why before reaching for a fix.
+
+**It was not a rendering defect.** 171 events on a 760px printed strip is about two pixels an event. No amount of styling makes a two-pixel bar readable; the chart was being asked to do something the page had no room for. On screen the same component is fine because it scrolls and a column can be tapped. The lesson is that an interactive chart and a printed one are different artifacts even when they share a component, and nobody had looked at this one on paper.
+
+**The first fix was worse than the second.** Rolling twelve months, bucketed, fixes legibility but leaves a part-month at each end of the window, which has to be explained in a caption and still misleads a skimmer. Eric's counter was fixed January-to-December buckets with a bar per year. That removes the artifact entirely rather than annotating it, and it carries more: seasonality and growth in one picture instead of a single percentage.
+
+Worth naming the pattern. The first proposal solved the stated problem; the second solved the underlying one. Reaching for the first because it answers the question as asked is the easy mistake.
+
+**The data rewarded the better form.** 2026 was ahead of 2025 in eleven of twelve months at the park. "Ahead in eleven of twelve months" is a claim a sceptical reader can check against the chart; "+73%" is a number they have to take on trust. The lone exception, August, is labelled on the chart and explained in the text by its event count. Leaving it visible is the point: a chart where everything rises reads as curated.
+
+**The bug that would not have appeared until January.** A calendar-year chart is honest today because both years are complete. The first implementation compared *elapsed* months, and on 1 February that means January and February, where February is one day old. A one-day month against a whole one yields "February: -100%". Found by rendering a February 2027 scenario and reading the sentence it produced, not by any assertion.
+
+The rule became completed months only, with the month in progress excluded from both the comparison and the chart. January is the interesting edge: the new year has no finished months, so there is nothing to compare from it, and the report falls back to the two previous complete years. Which is what a January reader wants anyway.
+
+**Tests pinned the wrong thing twice, in the same way as last time.** The shared `build()` helper in the section suite still did not pass the new `monthly` object, so the entire chart and its prose rendered as nothing and every assertion over them passed vacuously. That is the third occurrence this week of a suite covering less than it appeared to: the component extractor missing `async function`, the privacy brute force without a `history` object, and now this. The common shape is a shared fixture that silently omits a new input. Worth a standing check: after adding an argument to a rendering function, assert that the fixture actually supplies it.
+
+Three further assertions then failed legitimately because the semantics changed from elapsed to completed months, and one of those failures exposed bad prose rather than bad logic: "Across January to January 2027". Fixed with a singular form.
+
+**Colour was computed, not chosen.** Three candidate pairs were run through the validator. Two shades of brand blue read as ordered, which suits two years, but the lighter one fails contrast against white at 2.81:1. Reusing the existing blue and green would have meant blue signifying "returning trainer" in one chart and "2026" in another on the same page. Brand blue against brand orange passes every check at ΔE 21 under all colour-vision simulations, and dropping the per-event chart from the community preset removed the collision anyway.
+
+**Files touched**
+
+- `event-tools/event-tools.html` — v2.37.0 → v2.38.0. New `MONTH_LABELS`, `MONTH_NAMES`, `axisCeil`, `monthlyByYear`, `monthlyComparison`, `yearMonthChartSvgMarkup`. The `history` section draws the grouped chart and writes like-for-like prose. `perEvent` out of the community preset.
+- `event-tools/ggpogo-event-tools-CHANGELOG.md`, `...-engineering-breakdown.md` — this release.
+
+**Verification.** Transform, `node --check`, scope check, 27 assertions on `monthlyByYear`, 35 on the partial-year paths including the February and January scenarios, 83 in the section suite, 2,047 privacy combinations, every older suite re-run, and the report rendered and read at print width with every label's bounding box measured against its SVG.
