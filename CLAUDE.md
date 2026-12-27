@@ -6,7 +6,7 @@ Read by Claude Code (and any AI assistant working in this repo) as persistent pr
 
 ## Community context
 
-**GGPoGo** — the Garden Grove Pokémon GO community, founded January 21, 2024. 8,200+ members. Eric (founder, primary organizer) is a Niantic Community Ambassador; Daniel (Ironbear1777) is co-ambassador. Contact: gardengrovepogo@gmail.com.
+**GGPoGo** — the Garden Grove Pokémon GO community, founded January 21, 2024. 9,100+ members. Eric (founder, primary organizer) is a Niantic Community Ambassador; Daniel (Ironbear1777) is co-ambassador. Contact: gardengrovepogo@gmail.com.
 
 **Content rules for anything user-facing:** don't endorse dataminers, unofficial map trackers, or paid third-party raid services. Only link official Niantic sources and well-established community tools.
 
@@ -191,6 +191,8 @@ App-feature namespaces use `name:path` (colon-separated):
 
 `stats:cache` is written nightly by the Worker cron and **deliberately carries no names** — members are stripped to `{id, rsvp_status}`. Trainer stats holds names in memory only and never writes them back. Keep it that way: that node is readable by any signed-in user at the rule layer.
 
+**Trainer stats pulls live, with names, on purpose (decided 2026-12-27).** It has been suggested more than once that it should read a cron-written host-only node instead, to cut how often names cross the wire. Don't. Live check-in data is the point during an event — raffles and giveaways are run off who is actually present right now, and nightly data cannot do that. The exposure this was meant to reduce is already handled by the Worker's host gate. If the traffic ever genuinely needs cutting, fetch names lazily when the roster or report is opened rather than taking the screen off live data.
+
 Identity paths use plain hierarchy (no colon):
 
 - `users/{uid}/` — profile, trainerName, linkedClientIds, activity subtree, passport subtree
@@ -243,6 +245,7 @@ Home=8, About=19, Events=21, Resources=23, Contact=25, Event Tools=149, Privacy 
 - Never introduce a new color token to the CSS without discussion.
 - Never use gold (`#F5C842`) for stats, accents, or general highlights.
 - Never change the Raid Hour calendar start time. 5:45 PM is intentional — Eric arrives early to greet newcomers.
+- Never move Trainer stats off its live, named Campfire pull onto nightly cached data. Decided 2026-12-27; see the Firebase section for why.
 - Never deliver patches or fragments. Complete files only.
 - Never skip the pre-delivery checklist to save time. It exists because skipping cost time before.
 - Never resurrect a versioned filename at repo root. The canonical name is the only editable copy.
