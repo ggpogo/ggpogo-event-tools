@@ -908,3 +908,34 @@ No Firebase rules change, no new paths, no change to the Worker.
 **Still on the table, not built** (Eric chose the venue filter alone): person-hours from `end_time` (roughly 107,000 over the last year, median event 1.5 h, and it must be labelled scheduled rather than observed because it assumes everyone stayed the whole block); the day-and-time pattern (52 Wednesdays, 47 Saturdays, 75 events starting at 5 PM), which supports asks about lighting and restroom hours; and tenure plus a growth curve from `/clubs/{id}/stats`, which the app does not currently call.
 
 No Firebase rules change, no new paths, no change to the Worker.
+
+---
+
+## Session: closing the proxy leak, and the parks numbers (v2.35.0 / Worker v1.2.0)
+
+**The leak, and why the earlier plan was wrong.** The v1.1.0 Worker source said: *"an anonymous caller can read our own club's member names through the proxy. The fix is not more Worker logic — a public page cannot hold a secret — it is to stop the browser calling name-bearing endpoints at all."* Half right. A public page cannot hold a SHARED secret. It can hold a per-user credential, because every host already signs in to Firebase and an ID token never appears in the page source; it is fetched at call time from that host's own session, lasts an hour, and is useless to anyone reading the HTML. So the fix was Worker logic after all, and far less disruptive than moving every name-bearing call server-side.
+
+**Verification is real, not decorative.** `verifyFirebaseIdToken` checks the RS256 signature against Google's JWK set, then `aud`, `iss`, `exp`, `iat` and `sub`. Skipping any one of those turns the check into theatre: a token with the right signature but another project's audience, or one that expired last week, would otherwise pass. The JWK endpoint is used rather than the better-known x509 one because PEM certificates have to be parsed down to a SPKI before WebCrypto will import them, whereas a JWK imports directly.
+
+**The role check reuses what was already there.** `FIREBASE_DB_SECRET` existed for the scheduled handler, so `isHostUid` reads `/roles/hosts/{uid}` with it. No new credential. A lookup that errors returns 503 rather than falling open, which is the difference between a cautious failure and a silent bypass.
+
+**What is gated and what is not.** `pathReturnsNames` gates `/events` and `/clubs/{id}/events`, but not that path with `upcoming=true` (counts, no members array) and not `/stats` (aggregates). Both ungated paths are plausible public-widget sources later. The CORS preflight had to learn `Access-Control-Allow-Headers: X-GGPoGo-Auth` or the browser would drop the header on the real request and every call would look like a missing token.
+
+**Deploy order is load-bearing.** The app ships first, sending a header the old Worker ignores. Only once that is live does the Worker start requiring it. Reversed, every host would see failures until the WordPress deploy landed.
+
+**On the three report sections.** The API notes correction from v2.34.0 paid for itself: `end_time` is what makes person-hours possible at all. The figure is a ceiling and the report says so beneath it, in the same block rather than as a footnote. This matters more than it looks: an audience that works out the assumption for itself discounts the rest of the page, so the honest framing is also the persuasive one.
+
+`clubTenureSummary` is the first use of `/clubs/{id}/stats`. It is club-wide and cannot be scoped to a venue, so it is off by default and says what it is whenever it renders. Putting it in the community preset would have quietly broadened an otherwise park-specific document.
+
+**Testing the verifier properly.** A verifier that rejects everything passes every negative test. The Worker suite therefore generates a real RSA key pair, mints genuine RS256 tokens, stubs the JWK endpoint with the matching public key, and asserts a valid token is ACCEPTED and yields the right uid — then works through fourteen ways it should be refused, including a token signed by a different key with the right `kid`, and a payload edited after signing.
+
+**Files touched**
+
+- `workers/campfire-cors-proxy-worker.js` — v1.1.0 → v1.2.0. New: `FIREBASE_PROJECT_ID`, `FIREBASE_JWK_URL`, `firebaseSigningKeys`, `base64UrlToBytes`, `base64UrlToJson`, `verifyFirebaseIdToken`, `isHostUid`, `pathReturnsNames`, the gate in the fetch handler, `Access-Control-Allow-Headers` on the preflight. Header comment rewritten; the stale CORS claim and the now-closed "STILL OPEN" note both removed. Scheduled handler untouched.
+- `event-tools/event-tools.html` — `APP_VERSION` v2.34.0 → v2.35.0. New: `proxyFetch`, `proxyErrorMessage`, `scheduledHours`, `attendancePattern`, `clubTenureSummary`, the `hours`, `pattern` and `tenure` report sections, `p.caveat` styling, a `tenure` fetch after the main pull. Changed: all three proxy call sites now authenticate and handle 401/403/503 specifically; the community preset gains `hours` and `pattern`; the Meetup Stats fetch error no longer blames CORS.
+- `event-tools/ggpogo-event-tools-CHANGELOG.md` — v2.35.0 entry.
+- `event-tools/ggpogo-event-tools-engineering-breakdown.md` — this section.
+
+**Tooling note.** The component extractor used by the browser harness matched `  function name(` only, so it could not find `async function proxyFetch`. Fixed to accept both. Worth remembering: the harness silently tests less than you think when the extractor misses something.
+
+No Firebase rules change, no new paths.

@@ -1,27 +1,33 @@
 <!--
-  v2.34.0 - Reports about one park
-  A report you hand to a park's administrator has to be about that
-  park. Trainer stats now groups events by where they happened and
-  scopes everything to one venue.
-  - Events are grouped by location, not by address text. Campfire
-    recorded seventeen different address strings for Garden Grove Park
-    in one year ("Atlantis Way", "9301 Westminster Bl", "Garden Grove
-    Park", and so on); coordinates cluster cleanly where the strings
-    do not. Anything within 500m is one venue.
-  - The busiest venue becomes "home" automatically and is what the
-    screen and the report describe by default. Rename it, or make a
-    different one home, and the choice sticks on this device.
-  - Totals, both charts, the roster and the report all re-derive from
-    the chosen venue, so they cannot disagree about which events
-    count. Events held elsewhere are excluded AND said to be excluded,
-    on screen and in the report footer.
-  - "All locations" is still one tap away.
-  - The Where card only appears when there is more than one venue.
-  - "What we handed out" is no longer in the community preset. Promo
-    codes and prizes are an operations metric; to a park or a city
-    they invite the question of whether attendance was bought. Still
-    available, ticked on by hand, for a sponsor conversation where
-    distribution reach is the actual argument.
+  v2.35.0 - Host-gated proxy, and three more report sections
+  The proxy no longer hands Campfire member names to anyone who finds
+  its URL, and the park report gained the numbers a parks or
+  partnership conversation actually turns on.
+  - SECURITY. Worker v1.2.0 requires the signed-in host's Firebase ID
+    token on every path that can return member names. The app sends it
+    on all three such calls: Trainer stats, the check-in raffle, and
+    Meetup Stats "Fetch live". A token is minted per person and lasts
+    an hour, so unlike a shared key it is safe to use from a page whose
+    source anyone can read. Paths carrying no names (/stats, and events
+    with upcoming=true) stay open.
+  - Deploy order matters: this version ships BEFORE Worker v1.2.0, so
+    there is never a moment when the live app is talking to a Worker
+    that refuses it.
+  - New report section, "Time spent here": scheduled person-hours at
+    the venue. Labelled as an upper bound in the report itself, because
+    it assumes everyone stayed the whole session.
+  - New report section, "When we're there": which days and start times,
+    as prose. This is what supports asking for lighting, restroom hours
+    or parking rather than general goodwill.
+  - New report section, "How long, and how loyal": years running, how
+    many people have ever attended, and counts at 50, 100 and 150
+    lifetime check-ins, from an endpoint the app had never called.
+    Club-wide and not venue-scopable, which the section says plainly,
+    so it is off by default.
+  - "Time spent here" and "When we're there" join the community preset;
+    both respect the venue scope.
+  - Corrected the Meetup Stats fetch error, which blamed CORS. Topi's
+    API sends CORS headers and so does the proxy.
   - No Firebase rules change and no new paths.
 -->
 <div id="ggpogo-event-tools-root" style="min-height: 100vh; width: 100%;"></div>
@@ -269,6 +275,46 @@
       return () => diagnosticsListeners.delete(setLog);
     }, []);
     return log;
+  }
+
+  // ───────────────────────────────────────────────────────────
+  // AUTHENTICATED PROXY FETCH (v2.35.0)
+  //
+  // Worker v1.2.0 requires the signed-in host's Firebase ID token on
+  // any proxy path that can return Campfire member names. That is
+  // every call this app makes to /events and /clubs/{id}/events.
+  //
+  // Why a token works where a shared key could not: this file is a
+  // public WordPress page, so a secret pasted into it is published to
+  // anyone who views source — the SYNC_TRIGGER_KEY mistake from
+  // v2.25.0. An ID token is different. It is minted per person, lasts
+  // an hour, and a reader of the page source gets nothing reusable,
+  // because the token never appears in the source; it is fetched at
+  // call time from the Firebase session that host already has.
+  //
+  // A missing or stale token is not handled here on purpose. The call
+  // goes out without it, the Worker answers 401 or 403, and
+  // proxyErrorMessage turns that into something the host can act on.
+  // Guessing locally would just add a second, less accurate opinion.
+  async function proxyFetch(url) {
+    const headers = {};
+    const user = auth.currentUser;
+    if (user) {
+      try {
+        const token = await user.getIdToken();
+        if (token) headers["X-GGPoGo-Auth"] = token;
+      } catch (err) {
+        console.warn("Could not get an ID token for the proxy call", err);
+      }
+    }
+    return fetch(url, { headers });
+  }
+
+  function proxyErrorMessage(status) {
+    if (status === 401) return "Your sign-in needs refreshing. Sign out and back in, then try again.";
+    if (status === 403) return "This needs a host account. Sign in as a host, then try again.";
+    if (status === 503) return "Couldn't check host access just now. Try again in a moment.";
+    return `The Campfire proxy returned HTTP ${status}.`;
   }
 
   const FB = {
@@ -2991,6 +3037,9 @@
     { key: "perEvent", label: "Check-ins per event", blurb: "One column per event across the window." },
     { key: "frequency", label: "How often people come", blurb: "Trainers grouped by how many events they attended." },
     { key: "busiest", label: "Busiest event", blurb: "The single best-attended event in the window." },
+    { key: "hours", label: "Time spent here", blurb: "Scheduled person-hours at the venue, the unit a parks department budgets in." },
+    { key: "pattern", label: "When we're there", blurb: "Which days and times, for asks about lighting, restrooms or parking." },
+    { key: "tenure", label: "How long, and how loyal", blurb: "Years running and lifetime loyalty. Club-wide, cannot be scoped to one venue." },
     { key: "delivered", label: "What we handed out", blurb: "Promo codes distributed and prizes given, from Code Drop and Giveaway." },
     { key: "roster", label: "Roster table", blurb: "Every row the filter above shows, WITH trainer names." },
   ];
@@ -3007,7 +3056,7 @@
       // the opposite of the argument this report exists to make. It
       // stays available for a sponsor conversation, where distribution
       // reach genuinely is the point, and is ticked on by hand.
-      sections: ["headline", "totals", "growth", "perEvent", "frequency", "busiest"],
+      sections: ["headline", "totals", "growth", "hours", "perEvent", "frequency", "busiest", "pattern"],
     },
     {
       key: "internal",
@@ -3563,6 +3612,114 @@
     return out;
   }
 
+  // Pure: scheduled time spent at the venue.
+  //
+  // THIS IS A CEILING, NOT A MEASUREMENT, and the report says so
+  // wherever it prints. Campfire gives a start and an end time, so what
+  // can be computed is (scheduled length x people who checked in).
+  // Nobody records when an individual arrives or leaves, so this
+  // assumes everyone stayed the whole block, which nobody does. It is
+  // still worth having, because facility use in hours is the unit a
+  // parks department budgets in and no other number here speaks it —
+  // but it has to be labelled, or a reader who senses inflation will
+  // discount every other figure on the page too.
+  //
+  // Durations outside 0 to 24 hours are ignored as data errors rather
+  // than trusted; a mis-entered end date would otherwise dominate.
+  function scheduledHours(rawEvents) {
+    const lengths = [];
+    let personHours = 0;
+    let counted = 0;
+    let total = 0;
+    for (const e of rawEvents || []) {
+      if (!e) continue;
+      total++;
+      if (!e.time) continue;
+      if (!e.end_time) continue;
+      const start = Date.parse(e.time);
+      const end = Date.parse(e.end_time);
+      if (!Number.isFinite(start)) continue;
+      if (!Number.isFinite(end)) continue;
+      const hours = (end - start) / 3600000;
+      if (!(hours > 0)) continue;
+      if (hours >= 24) continue;
+      const checkIns = (e.members || []).filter(m => {
+        if (!m) return false;
+        return m.rsvp_status === "CHECKED_IN";
+      }).length;
+      lengths.push(hours);
+      personHours += hours * checkIns;
+      counted++;
+    }
+    lengths.sort((a, b) => a - b);
+    const median = lengths.length > 0 ? lengths[Math.floor(lengths.length / 2)] : null;
+    return {
+      totalEvents: total,
+      eventsWithDuration: counted,
+      medianHours: median,
+      personHours: Math.round(personHours),
+    };
+  }
+
+  // Pure: when the group is actually at the venue, in Pacific time.
+  // Prose rather than a chart, because "Wednesday evenings" is the
+  // thing being argued and a bar chart of weekdays buries it.
+  function attendancePattern(rawEvents) {
+    const dayFmt = new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", weekday: "long" });
+    const hourFmt = new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", hour: "numeric", hour12: true });
+    const days = new Map();
+    const hours = new Map();
+    let dated = 0;
+    for (const e of rawEvents || []) {
+      if (!e) continue;
+      if (!e.time) continue;
+      const t = Date.parse(e.time);
+      if (!Number.isFinite(t)) continue;
+      dated++;
+      const d = new Date(t);
+      const day = dayFmt.format(d);
+      const hour = hourFmt.format(d);
+      days.set(day, (days.get(day) || 0) + 1);
+      hours.set(hour, (hours.get(hour) || 0) + 1);
+    }
+    const rank = (m) => [...m.entries()]
+      .map(([label, count]) => ({ label, count }))
+      .sort((a, b) => b.count - a.count);
+    return { dated, byDay: rank(days), byHour: rank(hours) };
+  }
+
+  // Pure: the club-wide figures worth quoting, out of /clubs/{id}/stats.
+  //
+  // Everything here is CLUB-WIDE and cannot be scoped to one venue,
+  // because Topi computes it server-side across every event. When the
+  // rest of the report is scoped to a park, this section has to say
+  // that it is not.
+  function clubTenureSummary(payload) {
+    const stats = payload ? payload.stats : null;
+    if (!stats) return null;
+    const totals = stats.totals || {};
+    const loyalty = stats.loyalty || {};
+    const elite = loyalty.elite || {};
+    const first = totals.first_event_date ? Date.parse(totals.first_event_date) : NaN;
+    let monthsRunning = null;
+    if (Number.isFinite(first)) {
+      monthsRunning = Math.max(0, Math.round((Date.now() - first) / (30.44 * 86400000)));
+    }
+    const monthly = Array.isArray(stats.monthly) ? stats.monthly : [];
+    return {
+      firstEventAt: Number.isFinite(first) ? first : null,
+      monthsRunning,
+      totalEvents: typeof totals.events === "number" ? totals.events : null,
+      everCheckedIn: typeof loyalty.ever_checked_in === "number" ? loyalty.ever_checked_in : null,
+      activeMembers: typeof loyalty.active_members === "number" ? loyalty.active_members : null,
+      activeThreshold: typeof loyalty.active_threshold === "number" ? loyalty.active_threshold : 5,
+      at50: typeof elite.at_least_50 === "number" ? elite.at_least_50 : null,
+      at100: typeof elite.at_least_100 === "number" ? elite.at_least_100 : null,
+      at150: typeof elite.at_least_150 === "number" ? elite.at_least_150 : null,
+      monthly,
+    };
+  }
+
   // Pure: the figures the "Who comes back" and "Busiest event"
   // sections need. Kept apart from the report builder so it can be
   // asserted against directly.
@@ -3725,6 +3882,7 @@
       "ul.kpi b{display:block;font-size:24px;line-height:1.1}",
       `ul.kpi span{font-size:11.5px;color:${c.inkMute}}`,
       "p.lede{font-size:13.5px;line-height:1.6;margin:0}",
+      `p.caveat{font-size:11.5px;line-height:1.5;margin:6px 0 0;color:${c.inkMute}}`,
       "table{border-collapse:collapse;width:100%;font-size:12px}",
       `th{text-align:left;font-size:10.5px;letter-spacing:.4px;text-transform:uppercase;color:${c.inkMute};border-bottom:1px solid ${c.paperEdge};padding:5px 6px}`,
       "td{padding:5px 6px;border-bottom:1px solid #F2EDE0}",
@@ -3807,6 +3965,71 @@
           `<p class="lede"><b>${escapeReportText(b.name || "Unnamed event")}</b>${when ? ` on ${escapeReportText(when)}` : ""} drew <b>${b.total.toLocaleString()}</b> check-ins.</p>`,
           "</section>"
         );
+      }
+    }
+
+    if (has("hours")) {
+      const h = scheduledHours(opts.scopedRaw || []);
+      if (h.personHours > 0) {
+        const med = h.medianHours === null ? null : Math.round(h.medianHours * 10) / 10;
+        out.push(
+          "<section><h2>Time spent here</h2>",
+          `<p class="lede">These events account for roughly <b>${h.personHours.toLocaleString()} person-hours</b>${venueLabel ? ` at ${escapeReportText(venueLabel)}` : ""}${med ? `, across sessions of about ${med} hours each` : ""}.</p>`,
+          // The caveat is part of the figure, not a footnote. A reader
+          // who works out the assumption themselves stops trusting the
+          // rest of the page.
+          `<p class="caveat">Scheduled time, not measured time: this is each event's published length multiplied by the number of people who checked in, so it assumes everyone stayed for the whole session. Treat it as an upper bound.</p>`,
+          "</section>"
+        );
+      }
+    }
+
+    if (has("pattern")) {
+      const p = attendancePattern(opts.scopedRaw || []);
+      if (p.dated > 0) {
+        const topDays = p.byDay.slice(0, 2);
+        const topHours = p.byHour.slice(0, 2);
+        const dayBit = topDays.map(d => `<b>${escapeReportText(d.label)}</b> (${d.count})`).join(" and ");
+        const hourBit = topHours.map(h => `<b>${escapeReportText(h.label)}</b>`).join(" and ");
+        out.push(
+          "<section><h2>When we're there</h2>",
+          `<p class="lede">Across ${p.dated} events the group is here most often on ${dayBit}, usually starting at ${hourBit}.</p>`,
+          "</section>"
+        );
+      }
+    }
+
+    if (has("tenure")) {
+      const t = opts.tenure;
+      if (t) {
+        const bits = [];
+        if (t.monthsRunning !== null) {
+          const years = Math.floor(t.monthsRunning / 12);
+          const months = t.monthsRunning % 12;
+          const span = years > 0
+            ? `${years} year${years === 1 ? "" : "s"}${months > 0 ? ` and ${months} month${months === 1 ? "" : "s"}` : ""}`
+            : `${t.monthsRunning} month${t.monthsRunning === 1 ? "" : "s"}`;
+          bits.push(`The group has been running meetups for <b>${span}</b>${t.totalEvents ? `, ${t.totalEvents.toLocaleString()} of them` : ""}.`);
+        }
+        if (t.everCheckedIn !== null) {
+          bits.push(`<b>${t.everCheckedIn.toLocaleString()}</b> different people have attended at least one.`);
+        }
+        if (t.activeMembers !== null) {
+          bits.push(`<b>${t.activeMembers.toLocaleString()}</b> have attended ${t.activeThreshold} or more.`);
+        }
+        const elite = [];
+        if (t.at50 !== null) elite.push(`${t.at50.toLocaleString()} at 50 or more`);
+        if (t.at100 !== null) elite.push(`${t.at100.toLocaleString()} at 100 or more`);
+        if (t.at150 !== null) elite.push(`${t.at150.toLocaleString()} at 150 or more`);
+        if (elite.length > 0) bits.push(`Among them, ${elite.join(", ")}.`);
+        if (bits.length > 0) {
+          out.push(
+            "<section><h2>How long, and how loyal</h2>",
+            `<p class="lede">${bits.join(" ")}</p>`,
+            `<p class="caveat">These are club-wide lifetime figures${venueLabel ? `, not limited to ${escapeReportText(venueLabel)} like the rest of this report` : ""}. They come from Campfire Tools and cover every event the group has ever run.</p>`,
+            "</section>"
+          );
+        }
       }
     }
 
@@ -3994,6 +4217,7 @@
     const [venueScope, setVenueScope] = useState(undefined); // undefined = follow home
     const [renaming, setRenaming] = useState(false);
     const [nameDraft, setNameDraft] = useState("");
+    const [tenure, setTenure] = useState(null);
     const [codeMap, setCodeMap] = useState(null);
     const [prizeMap, setPrizeMap] = useState(null);
 
@@ -4047,7 +4271,12 @@
       const base = proxyBase ? proxyBase : `https://cmpf-tools.de/api`;
       const url = `${base}/clubs/${clubId}/events?${params.toString()}`;
       try {
-        const res = await fetch(url);
+        const res = await proxyFetch(url);
+        if (res.status === 401 || res.status === 403 || res.status === 503) {
+          setError(proxyErrorMessage(res.status));
+          setLoading(false);
+          return;
+        }
         if (res.status === 404) {
           setData({ attendees: [], eventCount: 0, checkInTotal: 0, uniqueAttendees: 0, fetchedAt: now, days: win.days, raw: [] });
           setLoading(false);
@@ -4073,6 +4302,22 @@
         // community brand new.
         setSeenBefore(priorIds.size > 0 ? priorIds : null);
         setData({ ...summary, fetchedAt: now, days: win.days, raw });
+
+        // Club-wide lifetime figures for the tenure section. A separate
+        // endpoint, cached 24 hours upstream, carrying no names. It is
+        // fetched after the main pull and its failure is not fatal:
+        // the section simply does not render, rather than the whole
+        // screen failing over a nice-to-have.
+        try {
+          const statsRes = await proxyFetch(`${base}/clubs/${clubId}/stats`);
+          if (statsRes.ok) {
+            setTenure(clubTenureSummary(await statsRes.json()));
+          } else {
+            setTenure(null);
+          }
+        } catch (statsErr) {
+          setTenure(null);
+        }
       } catch (e) {
         setError("Couldn't pull the numbers. This is usually the proxy or a network hiccup. Try again, or check the proxy setting in Meetup Stats.");
       }
@@ -4149,7 +4394,8 @@
         sections: prefs.sections,
         title: activePreset.title,
         subtitle: prefs.subtitle,
-        codeMap, prizeMap,
+        codeMap, prizeMap, tenure,
+        scopedRaw,
         venueLabel: scopeKey === "__all" ? "" : scopeLabel,
         excludedEvents,
       });
@@ -4631,7 +4877,10 @@
         // reads Campfire there and then, rather than Topi's hourly copy.
         const params = new URLSearchParams({ events: eventId });
         const base = proxyBase ? proxyBase : "https://cmpf-tools.de/api";
-        const res = await fetch(`${base}/events?${params.toString()}`);
+        const res = await proxyFetch(`${base}/events?${params.toString()}`);
+        if (res.status === 401 || res.status === 403 || res.status === 503) {
+          throw new Error(proxyErrorMessage(res.status));
+        }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         if (!Array.isArray(data)) throw new Error("Unexpected response");
@@ -8618,7 +8867,12 @@
       setFetching(true);
       setFetchError("");
       try {
-        const res = await fetch(fetchUrl);
+        const res = await proxyFetch(fetchUrl);
+        if (res.status === 401 || res.status === 403 || res.status === 503) {
+          setFetchError(proxyErrorMessage(res.status));
+          setFetching(false);
+          return;
+        }
         if (!res.ok) throw new Error(`API returned HTTP ${res.status}`);
         const data = await res.json();
         if (!Array.isArray(data)) throw new Error("Unexpected response format (expected a list of events)");
@@ -8627,9 +8881,12 @@
       } catch (e) {
         // Most likely a CORS failure — browsers report these as a generic
         // "Failed to fetch" / TypeError with no useful detail.
+        // Not CORS: Topi's API sends CORS headers and so does the
+        // proxy. A failure here is the network, the proxy being down,
+        // or a sign-in problem the status checks above did not catch.
         setFetchError(
-          "Couldn't fetch live data — this is most likely a browser CORS restriction, not a problem with your data. " +
-          "Use \"Paste data manually\" below instead: open the API link in a new tab, copy the page's full text, and paste it here."
+          "Couldn't fetch live data. Check your connection, then try again. " +
+          "If it keeps failing, use \"Paste data manually\" below: open the API link in a new tab, copy the page's full text, and paste it here."
         );
       } finally {
         setFetching(false);
@@ -13288,7 +13545,7 @@
   // Bump this with every release so the live page always shows what's
   // actually deployed — no more guessing whether a paste went through,
   // or which version is live when reporting a field issue.
-  const APP_VERSION = "v2.34.0";
+  const APP_VERSION = "v2.35.0";
 
   function VersionFooter() {
     return (

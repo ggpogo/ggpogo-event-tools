@@ -607,3 +607,38 @@ A report handed to a park's administrator has to be about that park. Until now e
 **No Firebase rules change and no new paths.** Venue names and the home choice live in local storage alongside the report preferences.
 
 Verified: the usual sanitizer checks, a real `@babel/preset-react` transform that parses, the scope check, and 204 assertions against logic extracted from the delivered file. The venue suite uses the club's real coordinates and asserts the things that could quietly go wrong: that the park's two sub-locations merge and the 5.6 km outlier does not, that clustering gives the same answer whatever order the events arrive in, that a venue's key survives its centre drifting as events accumulate, that events with no coordinates are kept rather than dropped, that scoped totals are re-derived rather than subtracted, and that the report escapes a venue name built to inject HTML.
+
+---
+
+### v2.35.0 — Host-gated proxy, and three more report sections
+Two things: the proxy stops handing Campfire member names to anyone who finds its URL, and the park report gains the numbers a parks or partnership conversation actually turns on.
+
+#### The proxy leak, closed
+
+Flagged as open since v2.30.0 and carried in the Worker source as a known hole. Worker **v1.2.0** now requires the signed-in host's Firebase ID token on every path that can return member names, and the app sends it on all three such calls: Trainer stats, the check-in raffle, and Meetup Stats "Fetch live".
+
+The earlier note in the Worker claimed a public page cannot hold a secret and therefore the only fix was to stop the browser calling name-bearing endpoints at all. The first half is true; the second does not follow. A page cannot hold a *shared* secret, but every host already signs in to Firebase, and an ID token is minted per person, lasts an hour, and never appears in the page source — it is fetched at call time from the session that host already has. A reader of the source gets nothing reusable.
+
+The Worker verifies properly rather than decoratively: RS256 signature against Google's published JWK set for `ggpogo-tools-us`, then audience, issuer, expiry, issued-at and subject, with a minute of clock skew tolerated so drift does not lock a host out. The uid that falls out is checked against `/roles/hosts` using the database secret the scheduled handler already holds, so no new credential is introduced and an attendee's valid token is not enough. A role lookup that errors returns 503 rather than falling open.
+
+Paths carrying no names stay open deliberately: `/clubs/{id}/stats` and the events path with `upcoming=true`. Both are plausible sources for a public homepage widget and locking them would buy nothing.
+
+**Deploy order matters.** v2.35.0 ships before Worker v1.2.0, so there is never a moment when the live app is talking to a Worker that refuses it. A 401, 403 or 503 from the proxy now produces a specific message rather than a generic failure.
+
+#### Three new report sections
+
+**Time spent here.** Scheduled person-hours at the venue, from the `end_time` the API turns out to provide. Facility use in hours is the unit a parks department budgets in, and nothing else in the report speaks it. It is labelled in the report itself as an upper bound, because it multiplies each event's published length by the number of people who checked in and so assumes everyone stayed the whole session. That caveat is printed under the figure, not tucked away: a reader who works out the assumption unaided stops trusting every other number on the page. Durations outside 0 to 24 hours are discarded as data errors rather than trusted.
+
+**When we're there.** The day and start-time pattern as prose rather than a chart, in Pacific time. "Wednesday evenings" is the thing being argued, and a bar chart of weekdays buries it. This is what supports asking for lighting, restroom hours or parking rather than general goodwill.
+
+**How long, and how loyal.** Years running, how many people have ever attended, how many have attended five or more, and the counts at 50, 100 and 150 lifetime check-ins. These come from `/clubs/{id}/stats`, an endpoint the app had never called. It is **club-wide and cannot be venue-scoped**, which the section states plainly, and that is why it is off by default: a section that silently widens the scope of an otherwise park-specific report needs a deliberate tick. The call is made after the main pull and its failure is not fatal — the section simply does not render.
+
+"Time spent here" and "When we're there" join the community preset. Both respect the venue scope.
+
+#### Also
+
+The Meetup Stats fetch error blamed CORS. Topi's API sends CORS headers and so does the proxy; that text had been wrong since before this session and is now accurate.
+
+**No Firebase rules change and no new paths.**
+
+Verified: the usual sanitizer checks, a real `@babel/preset-react` transform, the scope check, and 258 assertions against logic extracted from the delivered file plus 39 against the Worker. The Worker suite mints real RS256 tokens with a generated key and proves the verifier **accepts** a valid one, then refuses every way it should: no token, malformed, `alg: none`, HS256, unknown key id, missing key id, wrong audience, wrong issuer, expired, no expiry, issued in the future, no subject, signed by the wrong key, and a payload tampered with after signing. It also checks that 30 seconds of skew is tolerated, that the key set is cached rather than refetched, that a missing role node and an explicit `false` both mean "not a host", and that a failed lookup throws rather than returning false. The privacy brute force now covers all 1,023 roster-free section combinations.

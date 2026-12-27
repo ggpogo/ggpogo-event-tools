@@ -1,59 +1,82 @@
-// Garden Grove PoGo — Campfire Tools CORS proxy + scheduled stats refresh
-// v1.1.0
+// Garden Grove PoGo — Campfire Tools proxy + scheduled stats refresh
+// v1.2.0
 //
 // Two jobs in one Worker:
 //
-// 1. CORS PROXY (fetch handler)
-//    Topi's Campfire Tools API (https://cmpf-tools.de/api) doesn't send
-//    Access-Control-Allow-Origin headers, so browsers block direct fetches
-//    to it from other sites. This Worker forwards GET requests to that API
-//    and adds the missing CORS header to the response, so the Meetup Stats
-//    panel can fetch live data on-demand.
+// 1. PROXY (fetch handler)
+//    Forwards read-only GETs to Topi's Campfire Tools API
+//    (https://cmpf-tools.de/api), attaching our API token, enforcing a
+//    path allowlist and a club lock, and — new in v1.2.0 — requiring a
+//    signed-in Garden Grove host before it will return anything that
+//    carries member names.
 //
 //    Usage: https://your-worker.workers.dev/clubs/{club_id}/events
 //
 // 2. SCHEDULED REFRESH (scheduled handler)
 //    A Cloudflare Cron Trigger fires daily at 7 PM Pacific. The handler
-//    fetches the Topi API directly (server-to-server, no CORS issue),
-//    slims the response to the same shape the app caches, and writes it
-//    to Firebase Realtime Database at stats:cache via the REST API.
+//    fetches the Topi API directly, slims the response to the shape the
+//    app caches, and writes it to Firebase Realtime Database at
+//    stats:cache via the REST API.
 //
-// ─── v1.1.0 changes ─────────────────────────────────────────────────
+// ─── Why the token, and why the gate ────────────────────────────────
 //
-//    Topi introduced API tokens in Dec 2026. They are not enforced yet,
-//    but he asked that they be adopted, and his stated reason is privacy:
-//    the member lists this API returns carry Campfire usernames and
-//    display names, and he does not want those openly scrapeable.
+//    Topi introduced API tokens in Dec 2026. His stated reason is
+//    privacy: the member lists this API returns carry Campfire
+//    usernames and display names, and he does not want those openly
+//    scrapeable. Attaching a token to a Worker whose URL is published
+//    in a public WordPress page would defeat that on its own, so the
+//    token arrived in v1.1.0 together with three limits:
 //
-//    Attaching a token to a Worker whose URL is published in a public
-//    WordPress page would defeat that on its own — anyone reading the
-//    page source gets the URL, and the Worker would happily spend our
-//    token on their behalf, for any club. So the token arrives together
-//    with three limits:
-//
-//    a) Upstream path allowlist. Only the three endpoints the app
-//       actually calls are forwarded. Everything else is 403.
+//    a) Upstream path allowlist. Only the endpoints the app actually
+//       calls are forwarded. Everything else is 403.
 //    b) Club lock. Responses are parsed and rejected unless every event
 //       belongs to OUR club, so /events?events={someone-elses-event}
 //       cannot be used to read another community's members through us.
-//    c) Origin allowlist. The CORS header is only sent back to our own
-//       sites, which stops the Worker being usable from another page.
+//    c) Origin allowlist. The CORS header is only echoed to our own
+//       sites. Defeatable by anything that is not a browser, so treat
+//       it as tidiness rather than security.
 //
-//    (c) is defeatable by anything that isn't a browser, so treat it as
-//    tidiness rather than security. (a) and (b) are the real controls:
-//    whatever a caller does, this Worker only ever returns Garden Grove
-//    data from three read-only endpoints.
+//    Those stopped the proxy leaking OTHER clubs' data. They did not
+//    stop it leaking ours: until v1.2.0 anyone who read the page source,
+//    found this URL and called it got Garden Grove's member names back.
 //
-//    STILL OPEN after this version: an anonymous caller can read our own
-//    club's member names through the proxy. The fix is not more Worker
-//    logic — a public page cannot hold a secret — it is to stop the
-//    browser calling name-bearing endpoints at all. See the note at the
-//    bottom of this file.
+// ─── v1.2.0: the host gate ──────────────────────────────────────────
+//
+//    The earlier note in this file claimed a public page cannot hold a
+//    secret and therefore the fix had to be to stop the browser calling
+//    name-bearing endpoints at all. The first half is true; the second
+//    does not follow. The page cannot hold a SHARED secret, but every
+//    host already signs in to Firebase, and a Firebase ID token is a
+//    short-lived credential that belongs to one person and cannot be
+//    reused by a reader of the page source.
+//
+//    So: any path that can return member names now requires a header
+//
+//        X-GGPoGo-Auth: <Firebase ID token>
+//
+//    which this Worker verifies properly — RS256 signature against
+//    Google's published keys for project ggpogo-tools-us, plus issuer,
+//    audience and expiry — and then checks that the resulting uid is
+//    listed under /roles/hosts, using the database secret the scheduled
+//    handler already holds. An attendee's token is not enough; it has
+//    to be a host.
+//
+//    Paths that carry NO names stay open on purpose:
+//      /clubs/{id}/stats          aggregate counts only
+//      /clubs/{id}/events?upcoming=true   no members array
+//    Both are candidates for a public homepage widget, and locking them
+//    would buy nothing.
+//
+//    Note on CORS: the claim in earlier versions of this file that
+//    Topi's API sends no Access-Control-Allow-Origin header is out of
+//    date — it does, verified 2026-12-24 from a page on ggpogo.com.
+//    This Worker is no longer needed for CORS. It is needed because it
+//    holds the API token, enforces the club lock, and now gates names.
 //
 // Required environment variables (set as Worker secrets):
 //   FIREBASE_DB_SECRET   — Firebase Realtime Database secret (legacy token)
 //   CLUB_ID              — Campfire club UUID (e.g. 37783c12-f35f-488c-8fd1-36ea2b2e4a4d)
-//   CAMPFIRE_API_TOKEN   — Topi's API token, starts with "cft_"  [NEW in v1.1.0]
+//   CAMPFIRE_API_TOKEN   — Topi's API token, starts with "cft_"
 //
 // Required wrangler.toml cron trigger:
 //   [triggers]
@@ -61,7 +84,6 @@
 //   # 2:00 AM UTC = 7:00 PM PDT (6:00 PM PST during standard time)
 //   # Adjust to "0 3 * * *" during standard time, or use a timezone-
 //   # aware alternative if Cloudflare adds support.
-
 const UPSTREAM_BASE = "https://cmpf-tools.de/api";
 const FIREBASE_DB_URL = "https://ggpogo-tools-us-default-rtdb.firebaseio.com";
 
@@ -116,6 +138,131 @@ function wrongClub(parsed, clubId) {
   return false;
 }
 
+// ─── Host gate ──────────────────────────────────────────────────────
+//
+// Firebase project whose ID tokens this Worker will accept. A token
+// minted by any other project fails the audience and issuer checks.
+const FIREBASE_PROJECT_ID = "ggpogo-tools-us";
+
+// Google publishes the signing keys for Firebase ID tokens in JWK form
+// here. The x509 endpoint is the better known one, but PEM certificates
+// have to be parsed down to a SPKI before WebCrypto will take them,
+// whereas a JWK imports directly.
+const FIREBASE_JWK_URL =
+  "https://www.googleapis.com/service_accounts/v1/jwk/securetoken\u0040system.gserviceaccount.com";
+
+// Worker isolates live across requests, so the key set is fetched once
+// and reused until Google's own Cache-Control says it is stale. A cache
+// miss costs one extra round trip, never a failure.
+let jwkCache = { keys: null, expiresAt: 0 };
+
+async function firebaseSigningKeys() {
+  const now = Date.now();
+  if (jwkCache.keys) {
+    if (now < jwkCache.expiresAt) return jwkCache.keys;
+  }
+  const res = await fetch(FIREBASE_JWK_URL);
+  if (!res.ok) throw new Error("Could not fetch Firebase signing keys: HTTP " + res.status);
+  const body = await res.json();
+  const keys = {};
+  for (const key of body.keys || []) {
+    if (key.kid) keys[key.kid] = key;
+  }
+  // Honour max-age when it is given; an hour is a safe floor otherwise.
+  let ttlMs = 3600000;
+  const cc = res.headers.get("Cache-Control") || "";
+  const m = cc.match(/max-age=(\d+)/);
+  if (m) {
+    const secs = parseInt(m[1], 10);
+    if (secs > 0) ttlMs = secs * 1000;
+  }
+  jwkCache = { keys, expiresAt: now + ttlMs };
+  return keys;
+}
+
+function base64UrlToBytes(input) {
+  const padded = input.replace(/-/g, "+").replace(/_/g, "/");
+  const binary = atob(padded + "===".slice((padded.length + 3) % 4));
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
+function base64UrlToJson(input) {
+  return JSON.parse(new TextDecoder().decode(base64UrlToBytes(input)));
+}
+
+// Verifies a Firebase ID token and returns its uid, or throws. Checks
+// the signature against Google's keys and then every claim that matters:
+// algorithm, audience, issuer, expiry, issued-at and subject. Skipping
+// any one of these turns the check into decoration.
+async function verifyFirebaseIdToken(token) {
+  if (!token) throw new Error("No token");
+  const parts = token.split(".");
+  if (parts.length !== 3) throw new Error("Malformed token");
+
+  const header = base64UrlToJson(parts[0]);
+  if (header.alg !== "RS256") throw new Error("Unexpected algorithm");
+  if (!header.kid) throw new Error("Token has no key id");
+
+  const keys = await firebaseSigningKeys();
+  const jwk = keys[header.kid];
+  if (!jwk) throw new Error("Unknown signing key");
+
+  const key = await crypto.subtle.importKey(
+    "jwk", jwk,
+    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+    false, ["verify"]
+  );
+  const signed = new TextEncoder().encode(parts[0] + "." + parts[1]);
+  const valid = await crypto.subtle.verify(
+    "RSASSA-PKCS1-v1_5", key, base64UrlToBytes(parts[2]), signed
+  );
+  if (!valid) throw new Error("Bad signature");
+
+  const claims = base64UrlToJson(parts[1]);
+  const nowSecs = Math.floor(Date.now() / 1000);
+  const skew = 60; // tolerate a minute of clock drift either way
+  if (claims.aud !== FIREBASE_PROJECT_ID) throw new Error("Wrong audience");
+  if (claims.iss !== `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`) throw new Error("Wrong issuer");
+  if (typeof claims.exp !== "number") throw new Error("No expiry");
+  if (claims.exp + skew < nowSecs) throw new Error("Token expired");
+  if (typeof claims.iat === "number") {
+    if (claims.iat - skew > nowSecs) throw new Error("Token issued in the future");
+  }
+  if (!claims.sub) throw new Error("No subject");
+  return String(claims.sub);
+}
+
+// Is this uid a host? Reads the same node the app reads to decide, using
+// the database secret the scheduled handler already needs, so no new
+// credential is introduced.
+async function isHostUid(uid, dbSecret) {
+  if (!dbSecret) throw new Error("FIREBASE_DB_SECRET is not set");
+  const url = `${FIREBASE_DB_URL}/roles/hosts/${encodeURIComponent(uid)}.json?auth=${encodeURIComponent(dbSecret)}`;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error("Role lookup failed: HTTP " + res.status);
+  const value = await res.json();
+  if (value === null) return false;
+  if (value === false) return false;
+  return true;
+}
+
+// Which paths can hand back a member list, and therefore names.
+//
+// /events and /clubs/{id}/events both return members[] with usernames
+// and display names. The same events path with upcoming=true returns
+// counts instead, and /stats is aggregates only — neither names anyone,
+// and both are plausible sources for a public widget later, so neither
+// is gated.
+function pathReturnsNames(pathname, searchParams, clubId) {
+  if (pathname === "/events") return true;
+  if (pathname === `/clubs/${clubId}/events`) {
+    return searchParams.get("upcoming") === "true" ? false : true;
+  }
+  return false;
+}
+
 export default {
   // ─── CORS proxy ───
   async fetch(request, env) {
@@ -126,6 +273,9 @@ export default {
     if (request.method === "OPTIONS") {
       const headers = corsHeaders(request);
       headers["Access-Control-Allow-Methods"] = "GET, OPTIONS";
+      // Without this the browser silently drops X-GGPoGo-Auth on the
+      // real request and every gated call looks like a missing token.
+      headers["Access-Control-Allow-Headers"] = "X-GGPoGo-Auth, Content-Type";
       headers["Access-Control-Max-Age"] = "86400";
       return new Response(null, { status: 204, headers });
     }
@@ -142,6 +292,35 @@ export default {
     const pathProblem = rejectPath(url.pathname, clubId);
     if (pathProblem) {
       return deny(request, 403, pathProblem);
+    }
+
+    // Host gate. Anything that can return member names needs a verified
+    // host; everything else stays open. Failures are deliberately vague
+    // to the caller and specific in the log: an attacker learns only
+    // that they were refused, while a real problem is still debuggable.
+    if (pathReturnsNames(url.pathname, url.searchParams, clubId)) {
+      const idToken = request.headers.get("X-GGPoGo-Auth");
+      if (!idToken) {
+        return deny(request, 401, "This endpoint returns member names and requires a signed-in Garden Grove host.");
+      }
+      let uid;
+      try {
+        uid = await verifyFirebaseIdToken(idToken);
+      } catch (err) {
+        console.warn("ID token rejected:", String(err));
+        return deny(request, 401, "Sign-in could not be verified. Sign out and back in, then try again.");
+      }
+      let host = false;
+      try {
+        host = await isHostUid(uid, env.FIREBASE_DB_SECRET);
+      } catch (err) {
+        // A role lookup that errors must not fall open.
+        console.error("Host lookup failed:", String(err));
+        return deny(request, 503, "Could not check host access just now. Try again shortly.");
+      }
+      if (!host) {
+        return deny(request, 403, "This endpoint is limited to Garden Grove PoGo hosts.");
+      }
     }
 
     // Forward the path + query string to the Topi API.
