@@ -771,3 +771,22 @@ But it is noise in a report that does not cover 2024. So the note is computed fr
 Neither section names a person. The privacy brute force now runs over 4,095 combinations.
 
 **No Firebase rules change and no new paths.**
+
+### v2.41.1 — Park day look (preview, not yet published)
+- Visual only, matching the ggpogo.com redesign. No logic, data, Firebase rules or path changes.
+- Paper background instead of the green field. Headings that sat on it are navy; the host email and similar subtitles use the darker green.
+- Cards, buttons, tool tiles, back buttons and banners use the flat site style.
+- The in-app logo card is hidden when the site header is present.
+- v2.41.0 was an admin-only preview that had the subtitles too pale to read.
+
+### v2.42.1: Event Tools rebuilt to match ggpogo.com (live 2026-12-28, served by the GGPoGo Site plugin; the page block still holds v2.40.0 as the fallback)
+- Host dashboard: the live tool or next meetup on top, the four tools in a grid, everything else in one short list.
+- Announcements, the poll and the schedule share one Bulletin board page with tabs, reopening on the last tab used. Branding, Passport badges and Export share Settings.
+- Code Drop, Giveaway, Gacha and Passport open on one main button. Setup sits in rows that open in place.
+- Live screens put the QR, counts and Pause/End at the top. Other running tools are listed at the bottom.
+- Trainers see what they scanned for first, then what else is on. The next meetup comes from `window.ggpogoEvents` in the GGPoGo Site plugin and is hidden if that is missing.
+- Line icons, one three-role button (`kind`: main, quiet, danger), 13px minimum text.
+- Branding no longer offers the logo, Start button color or page background color, since nothing uses them now. Saved values are kept. `inkMute` always uses the default so small text stays readable.
+- The version tag is now at the end of the page instead of floating.
+- Same Firebase paths, no rules change.
+- v2.42.0 was an admin-only preview with a squashed message box and pale small text.
